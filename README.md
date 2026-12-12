@@ -44,4 +44,11 @@ event arrives), transactional **outbox with signed webhook delivery**,
 multi-instance **database-backed rate limiting**, Prometheus `/metrics`,
 retention cleanup, and self-service password change.
 
+### Real-world example
+
+`examples/ecommerce_fulfilment.py` is a runnable Acme Store order pipeline
+(validate → reserve inventory → charge payment with retry + idempotency →
+pack → ship → confirm). Run it against a live API/worker setup — see the
+file header for details, including the worker-pool handler contract.
+
 See `ARCHITECTURE.md`, `OPERATIONS.md`, `SECURITY.md`, and `TESTING.md`.

@@ -25,7 +25,12 @@ compromised worker host; malicious insider with DB read access.
 
 | Threat | Mitigation |
 |---|---|
-| Credential stuffing / password guessing | PBKDF2 600k, generic 401s, rate limiting, TLS at proxy |
+| Credential stuffing / password guessing | PBKDF2 600k, generic 401s, DB-backed rate limiting, TLS at proxy |
+| Session hijack persistence after password change | Change-password revokes all other sessions of the user |
+| Schedule abuse (runaway cron spawning runs) | Cron expressions strictly validated; schedules are tenant-scoped, operator-only to create; firing is idempotent per slot and bounded by definition timeouts/attempt caps |
+| Unauthorized signal injection | Signal endpoint requires operator role + tenant ownership of the run; only parked `WAITING_SIGNAL` activities can receive signals |
+| Webhook forgery / SSRF | Webhook URL comes from deployment env (never tenant input), so tenants cannot aim it at internal services; deliveries are HMAC-SHA256 signed when a secret is set; receivers must verify + deduplicate (at-least-once) |
+| Destructive retention purge | Admin-only, tenant-scoped, terminal runs only, explicit day bound (1..3650); worker-side purge only when `LATCH_RETENTION_DAYS` is deliberately set |
 | Token theft (plaintext at rest) | Only hashes stored; API keys shown once; revocation |
 | Cross-tenant access (IDOR) | Tenant-scoped queries everywhere; 404 for foreign IDs; adversarial tests |
 | Privilege escalation (viewer→operator) | Server-side role checks on all mutations; tests |
@@ -44,7 +49,8 @@ compromised worker host; malicious insider with DB read access.
   ambient credentials; isolate workers and scope handler credentials minimally.
 - **DB administrators** can read all payloads; treat DB access as production
   admin access, encrypt backups, and audit it.
-- Single-process rate limiting can be bypassed across replicas; enforce at
-  the edge.
+- Rate limiting is database-backed by default (shared across replicas) and
+  fails open if the limiter table is unreachable; still enforce limits at
+  the edge for defense in depth.
 - No exactly-once guarantee for external side effects is possible in general;
   idempotency on the handler side is the control.
