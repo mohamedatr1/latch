@@ -45,7 +45,10 @@ the control plane. There is no Redis, Kafka, or extra infrastructure.
   lease expiry, **fencing_token**, worker_id, next_attempt_at)
 - `execution_events` (append-only audit timeline, written in the same
   transaction as each transition)
-- `outbox_events` (transactional outbox; PENDING → PUBLISHED by workers)
+- `outbox_events` (transactional outbox; PENDING → PUBLISHED/FAILED by
+  workers, optionally delivered as HMAC-signed webhooks)
+- `schedules` (cron-triggered runs; firing keyed idempotently by slot)
+- `rate_limit_buckets` (fixed-window counters shared across API replicas)
 - `workers` (registration + heartbeat)
 
 All timestamps that matter for leases/deadlines are compared against
@@ -85,6 +88,23 @@ fencing bumped to invalidate stale workers).
 Cancelling sets `cancel_requested`, cancels not-yet-running activities, and
 signals running workers via heartbeat; workers cooperatively abort. The run
 becomes CANCELLED once no activity is RUNNING. Cancellation is idempotent.
+
+## Signals and schedules
+
+A `wait_signal` activity parks in `WAITING_SIGNAL` (run shows `WAITING`)
+until `POST /runs/{id}/signal` delivers a payload; the activity then resumes
+as READY with the payload under `_signal`. Cron schedules are fired by the
+reconciler; each firing creates a run with idempotency key
+`schedule:{id}:{slot}`, so duplicate firings collapse to one run. Missed
+slots are skipped (next run computed from now).
+
+## Outbox delivery
+
+Workers POST each outbox event to `LATCH_WEBHOOK_URL` (if configured) with an
+optional HMAC-SHA256 signature, retrying with backoff up to
+`LATCH_WEBHOOK_MAX_ATTEMPTS` before marking the row `FAILED`. Without a URL,
+rows are marked `PUBLISHED` as the durable record. Delivery is
+at-least-once; receivers deduplicate.
 
 ## Crash recovery
 

@@ -155,6 +155,22 @@ export interface ApiKey {
   api_key?: string;
 }
 
+export interface Schedule {
+  id: string;
+  tenant_id: string;
+  workflow_id: string;
+  version: number | null;
+  cron: string;
+  input: Record<string, unknown>;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_run_id: string | null;
+  last_error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
 export interface OutboxRow {
   id: string;
   aggregate_type: string;

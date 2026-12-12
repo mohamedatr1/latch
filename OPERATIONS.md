@@ -82,11 +82,45 @@ verification. Test restores regularly; an untested backup is not a backup.
   claim/tenant/status indexes; watch `pg_stat_activity` and queue age
   (`GET /api/v1/queue/health`).
 
+## Schedules, signals, retention
+
+- **Schedules** (`/schedules` page or `POST /api/v1/schedules`): 5-field cron
+  (`minute hour day-of-month month day-of-week`, UTC). Firing is idempotent
+  per (schedule, slot) — reconciler races cannot duplicate runs. Missed slots
+  are skipped, not caught up. Pause/resume/delete from the page or API.
+- **Signals**: an activity of type `wait_signal` parks in `WAITING_SIGNAL`
+  until `POST /api/v1/runs/{id}/signal` delivers a payload (optional signal
+  name filter). The run shows as `WAITING`; the payload reaches the activity
+  as `_signal` on resume. The run-detail page has a signal form.
+- **Retention**: set `LATCH_RETENTION_DAYS` (>0) and the worker reconciler
+  purges terminal runs older than that (cascading to activities/events/
+  outbox), or run it on demand via the Settings page / `POST
+  /api/v1/admin/retention/run` (admin, tenant-scoped, irreversible).
+
+## Webhook delivery (outbox)
+
+Set `LATCH_WEBHOOK_URL` (and optionally `LATCH_WEBHOOK_SECRET`) and every
+outbox event is POSTed as JSON with `X-Latch-Event`,
+`X-Latch-Delivery-Attempt`, and an HMAC `X-Latch-Signature: sha256=…` header
+when a secret is configured. Non-2xx responses retry with exponential
+backoff up to `LATCH_WEBHOOK_MAX_ATTEMPTS`, then the row is marked `FAILED`
+(inspect in the Queues page outbox table). Delivery is at-least-once —
+receivers must deduplicate (e.g. on `aggregate_id` + `event`). Without a
+webhook URL, rows are marked `PUBLISHED` as the durable DB record (previous
+behavior).
+
+## Passwords
+
+Users change their own password under **Settings → Change password**
+(`POST /api/v1/auth/change-password`); other sessions are revoked on change.
+API-key-only principals cannot change passwords (they have none).
+
 ## Monitoring
 
 - Health: `/health/live`, `/health/ready`.
 - Metrics: `GET /api/v1/metrics` (tenant-scoped JSON), queue health endpoint,
-  workers heartbeat staleness.
+  workers heartbeat staleness, and Prometheus text exposition at `GET
+  /metrics` (aggregate activity counts only — restrict it at your proxy).
 - Logs: structured JSON on stdout with `correlation_id`; ship to your log
   platform. Sensitive keys are redacted.
 - Retention: periodically archive/purge old `execution_events` and completed

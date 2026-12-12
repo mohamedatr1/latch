@@ -14,16 +14,16 @@ document is locally reproducible.
 | 2 | Schema, Alembic migrations, state machine | VERIFIED — `alembic upgrade head / downgrade base / upgrade head` from empty DB; unit tests for transitions |
 | 3 | Durable queue, leases, fencing, workers | VERIFIED — integration tests: concurrent claiming (10 workers, no double-claim), lease expiry + fencing rejection, heartbeat path via worker runtime |
 | 4 | Execution, retries, cancellation, recovery | VERIFIED — transient/permanent/timeout/dead-letter/cancel/manual-retry/deadline tests; subprocess kill-and-recover (`scripts/failure_injection.py` → COMPLETED on attempt 2, fencing 1→2) |
-| 5 | API + Python SDK | VERIFIED — 33-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted |
+| 5 | API + Python SDK | VERIFIED — 59-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting (SDK methods for all) |
 | 6 | CLI | VERIFIED — exercised live: health/runs/queue/workers/diagnostics/get, `--json` before/after subcommand |
-| 7 | Web operations interface | VERIFIED — typecheck+production build pass; **real-browser E2E** (`scripts/browser_e2e.py`, Playwright + Chromium) drives bootstrap→definition→run→COMPLETED→workers→runs in the UI with zero page errors. The E2E found and we fixed two UI bugs: definition-template JSON shape (422) and RunDetail initial-load deadlock |
+| 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
-| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
+| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 59 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
 | 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (33 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **33 passed** (unit + real-PostgreSQL integration)
+- `pytest tests -q` → **59 passed** (unit + real-PostgreSQL integration)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (5/5 UI steps, screenshot in `.local/`)
@@ -36,11 +36,13 @@ document is locally reproducible.
 
 - Local PostgreSQL ran on port 5433 from `.local/pgdata` (git-ignored dev
   cluster). Point `DATABASE_URL` at any PostgreSQL 16+ in production.
-- Rate limiting is single-process in-memory; enforce global limits at your
-  proxy when running multiple API replicas.
+- Rate limiting is database-backed by default (shared across replicas) and
+  fails open if the limiter table is unreachable; still enforce limits at
+  your proxy.
 - TLS must be terminated at your reverse proxy; Latch serves plain HTTP.
-- Outbox "publishing" marks rows PUBLISHED in the database (the durable
-  record); external subscribers poll `GET /api/v1/outbox`.
+- Outbox delivery is at-least-once: configure `LATCH_WEBHOOK_URL` for HTTP
+  delivery with HMAC signatures, or poll `GET /api/v1/outbox` for the
+  durable DB records.
 
 ## Definition-of-done checklist
 

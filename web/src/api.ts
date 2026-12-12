@@ -7,6 +7,7 @@ import type {
   QueueHealth,
   Run,
   RunEvent,
+  Schedule,
   Usage,
   User,
   Worker,
@@ -89,6 +90,11 @@ export const api = {
   login: (b: { tenant_slug: string; email: string; password: string }) =>
     request<AuthResponse>("POST", "/api/v1/auth/login", b),
   logout: () => request<void>("POST", "/api/v1/auth/logout"),
+  changePassword: (current: string, next: string) =>
+    request<{ ok: boolean }>("POST", "/api/v1/auth/change-password", {
+      current_password: current,
+      new_password: next,
+    }),
   me: () => request<Me>("GET", "/api/v1/me"),
 
   listUsers: (limit = 50, offset = 0) =>
@@ -123,6 +129,21 @@ export const api = {
   retryRun: (id: string) => request<Run>("POST", `/api/v1/runs/${id}/retry`),
   runEvents: (id: string, limit = 100, offset = 0) =>
     request<Paged<RunEvent>>("GET", `/api/v1/runs/${id}/events?limit=${limit}&offset=${offset}`),
+  signalRun: (id: string, signal: string | null, payload: Record<string, unknown>) =>
+    request<Run>("POST", `/api/v1/runs/${id}/signal`, {
+      ...(signal ? { signal } : {}),
+      payload,
+    }),
+
+  listSchedules: (limit = 50, offset = 0) =>
+    request<Paged<Schedule>>("GET", `/api/v1/schedules?limit=${limit}&offset=${offset}`),
+  createSchedule: (b: { workflow_id: string; cron: string; version?: number; input?: Record<string, unknown> }) =>
+    request<Schedule>("POST", "/api/v1/schedules", b),
+  setScheduleEnabled: (id: string, enabled: boolean) =>
+    request<Schedule>("PATCH", `/api/v1/schedules/${id}`, { enabled }),
+  deleteSchedule: (id: string) => request<void>("DELETE", `/api/v1/schedules/${id}`),
+  runRetention: (days: number) =>
+    request<{ deleted_runs: number; retention_days: number }>("POST", "/api/v1/admin/retention/run", { days }),
 
   listWorkers: (limit = 50, offset = 0) =>
     request<Paged<Worker>>("GET", `/api/v1/workers?limit=${limit}&offset=${offset}`),

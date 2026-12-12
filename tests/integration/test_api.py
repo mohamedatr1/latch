@@ -202,3 +202,130 @@ def test_pagination_shape(client, tenant_a):
         client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": "wf"})
     page = client.get("/api/v1/runs?limit=2&offset=0", headers=auth(token)).json()
     assert page["total"] == 3 and len(page["items"]) == 2 and page["limit"] == 2
+
+
+def test_change_password_flow(client, tenant_a):
+    _, _, token = tenant_a
+    wrong = client.post(
+        "/api/v1/auth/change-password",
+        headers=auth(token),
+        json={"current_password": "not-the-password", "new_password": "brand-new-password-2"},
+    )
+    assert wrong.status_code == 401
+
+    ok = client.post(
+        "/api/v1/auth/change-password",
+        headers=auth(token),
+        json={"current_password": "correct-horse-1", "new_password": "brand-new-password-2"},
+    )
+    assert ok.status_code == 200 and ok.json() == {"ok": True}
+
+    # Current session stays valid; old password no longer logs in; new one does.
+    assert client.get("/api/v1/me", headers=auth(token)).status_code == 200
+    old_login = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert old_login.status_code == 401
+    new_login = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "brand-new-password-2"},
+    )
+    assert new_login.status_code == 200
+
+
+def test_schedules_crud_tenant_isolation_and_validation(client, tenant_a, tenant_b):
+    _, _, token_a = tenant_a
+    _, _, token_b = tenant_b
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token_a),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+
+    bad = client.post(
+        "/api/v1/schedules", headers=auth(token_a), json={"workflow_id": "wf", "cron": "not a cron"}
+    )
+    assert bad.status_code == 422
+
+    created = client.post(
+        "/api/v1/schedules",
+        headers=auth(token_a),
+        json={"workflow_id": "wf", "cron": "0 9 * * 1", "input": {"x": 1}},
+    )
+    assert created.status_code == 201, created.text
+    schedule = created.json()
+    assert schedule["enabled"] is True and schedule["next_run_at"]
+
+    # Tenant B cannot list, patch or delete A's schedule.
+    assert client.get("/api/v1/schedules", headers=auth(token_b)).json()["total"] == 0
+    assert (
+        client.patch(
+            f"/api/v1/schedules/{schedule['id']}", headers=auth(token_b), json={"enabled": False}
+        ).status_code
+        == 404
+    )
+    assert client.delete(f"/api/v1/schedules/{schedule['id']}", headers=auth(token_b)).status_code == 404
+
+    paused = client.patch(
+        f"/api/v1/schedules/{schedule['id']}", headers=auth(token_a), json={"enabled": False}
+    )
+    assert paused.status_code == 200 and paused.json()["enabled"] is False
+    assert client.delete(f"/api/v1/schedules/{schedule['id']}", headers=auth(token_a)).status_code == 204
+    assert client.get("/api/v1/schedules", headers=auth(token_a)).json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_signal_api_and_prometheus_metrics(client, tenant_a):
+    _, _, token = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={
+            "workflow_id": "gate",
+            "name": "Gate",
+            "activities": [
+                {"id": "approve", "type": "wait_signal", "input": {"signal": "approval"}},
+                {"id": "after", "type": "echo", "depends_on": ["approve"]},
+            ],
+        },
+    )
+    run = client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": "gate"}).json()
+    await drain_worker(make_worker())
+    detail = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token)).json()
+    assert detail["status"] == "WAITING"
+    approve = next(a for a in detail["activities"] if a["activity_id"] == "approve")
+    assert approve["status"] == "WAITING_SIGNAL"
+
+    wrong = client.post(
+        f"/api/v1/runs/{run['id']}/signal", headers=auth(token), json={"signal": "nope", "payload": {}}
+    )
+    assert wrong.status_code == 409
+
+    sent = client.post(
+        f"/api/v1/runs/{run['id']}/signal",
+        headers=auth(token),
+        json={"signal": "approval", "payload": {"by": "api-test"}},
+    )
+    assert sent.status_code == 200, sent.text
+    await drain_worker(make_worker())
+    done = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token)).json()
+    assert done["status"] == "COMPLETED"
+
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "latch_activities" in metrics.text
+    assert 'latch_activities{status="COMPLETED"}' in metrics.text
+
+
+def test_database_rate_limiting(client):
+    from fastapi.testclient import TestClient
+
+    from latch.api import create_app
+    from latch.config import Settings
+
+    app = create_app(Settings(rate_limit_per_minute=3, rate_limit_backend="database"))
+    with TestClient(app) as limited_client:
+        statuses = [limited_client.get("/health/live").status_code for _ in range(4)]
+    assert statuses[:3] == [200, 200, 200]
+    assert statuses[3] == 429

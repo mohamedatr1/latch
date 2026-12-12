@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useRole } from "../auth";
-import { ErrorState, fmtDate, JsonView, Spinner, StatusBadge, usePolling } from "../components";
+import { ErrorState, Field, fmtDate, JsonView, Spinner, StatusBadge, usePolling } from "../components";
 import type { Run, RunEvent } from "../types";
 
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"]);
@@ -28,6 +28,8 @@ export default function RunDetailPage() {
 
   if (error && !run) return <ErrorState error={error} onRetry={load} />;
   if (!run) return <Spinner label="Loading run…" />;
+
+  const waitingActivity = (run.activities ?? []).find((a) => a.status === "WAITING_SIGNAL");
 
   const act = async (label: string, fn: () => Promise<unknown>) => {
     setActionError(null);
@@ -70,6 +72,16 @@ export default function RunDetailPage() {
         <button type="button" className="btn btn-secondary" onClick={load}>Refresh</button>
         {!terminal && <span className="muted small">Auto-refreshing every 3s while active.</span>}
       </div>
+
+      {canOperate && waitingActivity && (
+        <SignalForm
+          runId={run.id}
+          activityId={waitingActivity.activity_id}
+          defaultSignal={typeof waitingActivity.input.signal === "string" ? waitingActivity.input.signal : ""}
+          onSent={() => void act("Signal delivered — the waiting activity will resume.", () => Promise.resolve())}
+          onError={(msg) => setActionError(msg)}
+        />
+      )}
 
       <div className="panel">
         <dl className="kv-grid">
@@ -159,5 +171,63 @@ export default function RunDetailPage() {
         )}
       </div>
     </div>
+  );
+}
+
+function SignalForm({
+  runId,
+  activityId,
+  defaultSignal,
+  onSent,
+  onError,
+}: {
+  runId: string;
+  activityId: string;
+  defaultSignal: string;
+  onSent: () => void;
+  onError: (msg: string) => void;
+}) {
+  const [signal, setSignal] = useState(defaultSignal);
+  const [payloadJson, setPayloadJson] = useState("{}");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(payloadJson) as Record<string, unknown>;
+    } catch {
+      onError("Signal payload must be a JSON object.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.signalRun(runId, signal.trim() || null, payload);
+      onSent();
+    } catch (err) {
+      onError(err instanceof ApiError ? `${err.message} (${err.code})` : "Signal failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="panel" onSubmit={submit}>
+      <h2>Waiting for signal — {activityId}</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        This activity is parked. Deliver a signal to resume it; the payload becomes available to the activity.
+      </p>
+      <div className="form-grid">
+        <Field label="Signal name (optional)">
+          <input value={signal} onChange={(e) => setSignal(e.target.value)} placeholder="e.g. approval" />
+        </Field>
+      </div>
+      <Field label="Signal payload (JSON object)">
+        <textarea className="mono" value={payloadJson} onChange={(e) => setPayloadJson(e.target.value)} rows={4} spellCheck={false} />
+      </Field>
+      <button type="submit" className="btn" disabled={busy}>
+        {busy ? "Sending…" : "Send signal"}
+      </button>
+    </form>
   );
 }

@@ -159,6 +159,13 @@ export const IconSun = (p: { size?: number }) => (
   </Svg>
 );
 
+export const IconClock = (p: { size?: number }) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="8.6" />
+    <path d="M12 7.5V12l3 2" />
+  </Svg>
+);
+
 export const IconLogout = (p: { size?: number }) => (
   <Svg {...p}>
     <path d="M9 21H6.5A2.5 2.5 0 0 1 4 18.5v-13A2.5 2.5 0 0 1 6.5 3H9" />

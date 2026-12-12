@@ -9,6 +9,7 @@ idempotent (keyed e.g. on tenant/run/activity/fencing-safe identifiers).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import random
 import uuid
@@ -16,10 +17,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+import httpx
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from latch.cron import CronSchedule
 from latch.domain import (
     ACTIVITY_TRANSITIONS,
     RUN_TRANSITIONS,
@@ -32,6 +35,7 @@ from latch.models import (
     ActivityRun,
     ExecutionEvent,
     OutboxEvent,
+    Schedule,
     Worker,
     WorkflowDefinition,
     WorkflowRun,
@@ -350,7 +354,7 @@ def _set_run_terminal(
 
 def _cancel_siblings(session: Session, run: WorkflowRun, actor: str) -> None:
     for act in _activities(session, run.id):
-        if act.status in ("PENDING", "READY", "RETRYING"):
+        if act.status in ("PENDING", "READY", "RETRYING", "WAITING_SIGNAL"):
             old = act.status
             act.status = "CANCELLED"
             act.finished_at = db_now(session)
@@ -452,7 +456,7 @@ def retry_run(session: Session, run: WorkflowRun, actor: str) -> WorkflowRun:
         actor=actor,
     )
     for act in _activities(session, run.id):
-        if act.status in ("FAILED", "DEAD_LETTER", "TIMED_OUT", "CANCELLED"):
+        if act.status in ("FAILED", "DEAD_LETTER", "TIMED_OUT", "CANCELLED", "WAITING_SIGNAL"):
             act.attempt = 0
             act.error = None
             act.error_code = None
@@ -805,6 +809,161 @@ def fail_activity(
 
 
 # ---------------------------------------------------------------------------
+# Signals, schedules, retention
+# ---------------------------------------------------------------------------
+
+
+def park_activity(
+    session: Session, pk: uuid.UUID, worker_id: str, fencing_token: int, signal_name: str | None
+) -> str:
+    """Park a claimed wait_signal activity until a signal arrives."""
+    guarded = _guarded_activity(session, pk, worker_id, fencing_token)
+    if guarded is None:
+        return "lease_lost"
+    act, run, now = guarded
+    act.status = "WAITING_SIGNAL"
+    act.lease_expires_at = None
+    if signal_name:
+        merged = dict(act.input or {})
+        merged.setdefault("signal", signal_name)
+        act.input = merged
+    add_event(
+        session,
+        tenant_id=act.tenant_id,
+        run_id=run.id,
+        activity_id=act.activity_id,
+        event_type="activity.waiting_signal",
+        from_status="RUNNING",
+        to_status="WAITING_SIGNAL",
+        actor=f"worker:{worker_id}",
+        worker_id=worker_id,
+        payload={"signal": signal_name},
+    )
+    if run.status not in TERMINAL_RUN:
+        recompute_run(session, run, actor=f"worker:{worker_id}")
+    session.flush()
+    return "parked"
+
+
+def signal_activity(
+    session: Session,
+    run: WorkflowRun,
+    *,
+    signal_name: str | None,
+    payload: dict[str, Any],
+    actor: str,
+) -> ActivityRun | None:
+    """Deliver a signal to the oldest WAITING_SIGNAL activity (optionally
+    filtered by signal name). Returns the activity or None."""
+    now = db_now(session)
+    candidates = [
+        a
+        for a in _activities(session, run.id)
+        if a.status == "WAITING_SIGNAL"
+        and (signal_name is None or (a.input or {}).get("signal") == signal_name)
+    ]
+    if not candidates:
+        return None
+    act = candidates[0]
+    merged = dict(act.input or {})
+    merged["_signal"] = payload
+    act.input = merged
+    act.status = "READY"
+    act.next_attempt_at = now
+    add_event(
+        session,
+        tenant_id=act.tenant_id,
+        run_id=run.id,
+        activity_id=act.activity_id,
+        event_type="activity.signal_received",
+        from_status="WAITING_SIGNAL",
+        to_status="READY",
+        actor=actor,
+        payload={"signal": signal_name, "payload": payload},
+    )
+    recompute_run(session, run, actor=actor)
+    session.flush()
+    return act
+
+
+def process_schedules(session: Session) -> int:
+    """Fire due schedules. Each firing is an idempotent run creation keyed
+    by (schedule, scheduled slot), so reconciler races cannot duplicate."""
+    now = db_now(session)
+    due = list(
+        session.execute(
+            select(Schedule)
+            .where(Schedule.enabled.is_(True), Schedule.next_run_at.is_not(None), Schedule.next_run_at <= now)
+            .order_by(Schedule.next_run_at)
+            .limit(100)
+            .with_for_update(skip_locked=True)
+        ).scalars()
+    )
+    fired = 0
+    for schedule in due:
+        slot = schedule.next_run_at
+        assert slot is not None
+        stmt = select(WorkflowDefinition).where(
+            WorkflowDefinition.tenant_id == schedule.tenant_id,
+            WorkflowDefinition.workflow_id == schedule.workflow_id,
+        )
+        if schedule.version is not None:
+            stmt = stmt.where(WorkflowDefinition.version == schedule.version)
+        definition = session.execute(
+            stmt.order_by(WorkflowDefinition.version.desc()).limit(1)
+        ).scalar_one_or_none()
+        if definition is None:
+            schedule.enabled = False
+            schedule.next_run_at = None
+            schedule.last_error = f"workflow {schedule.workflow_id} not found; schedule disabled"
+            continue
+        run, _created = start_run(
+            session,
+            tenant_id=schedule.tenant_id,
+            definition=definition,
+            run_input=schedule.input or {},
+            idempotency_key=f"schedule:{schedule.id}:{slot.isoformat()}",
+            actor=f"schedule:{schedule.id}",
+        )
+        schedule.last_run_at = now
+        schedule.last_run_id = run.id
+        schedule.last_error = None
+        schedule.next_run_at = CronSchedule(schedule.cron_expression).next_after(now)
+        fired += 1
+    session.flush()
+    return fired
+
+
+def purge_retention(
+    session: Session,
+    *,
+    retention_days: int,
+    batch_limit: int = 1000,
+    tenant_id: uuid.UUID | None = None,
+) -> int:
+    """Delete terminal runs finished before the retention cutoff (cascade
+    removes activities, events and outbox rows). ``tenant_id=None`` purges
+    deployment-wide (worker reconciler); the API always passes its tenant."""
+    if retention_days <= 0:
+        return 0
+    now = db_now(session)
+    cutoff = now - timedelta(days=retention_days)
+    stmt = select(WorkflowRun.id).where(
+        WorkflowRun.status.in_(list(TERMINAL_RUN)),
+        WorkflowRun.finished_at.is_not(None),
+        WorkflowRun.finished_at < cutoff,
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(WorkflowRun.tenant_id == tenant_id)
+    ids = list(session.execute(stmt.limit(batch_limit)).scalars())
+    if not ids:
+        return 0
+    session.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(ids)))
+    session.flush()
+    return len(ids)
+
+
+# ---------------------------------------------------------------------------
 # Workers / reconciliation / outbox
 # ---------------------------------------------------------------------------
 
@@ -862,10 +1021,17 @@ def worker_offline(session: Session, worker_id: str) -> None:
         session.flush()
 
 
-def reconcile(session: Session) -> dict[str, int]:
-    """Expire leases, enforce run deadlines, recompute affected runs."""
+def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
+    """Expire leases, enforce run deadlines, fire schedules, purge retained
+    runs past the retention window, and recompute affected runs."""
     now = db_now(session)
-    counts = {"leases_expired": 0, "runs_timed_out": 0, "runs_recomputed": 0}
+    counts = {
+        "leases_expired": 0,
+        "runs_timed_out": 0,
+        "runs_recomputed": 0,
+        "schedules_fired": 0,
+        "runs_purged": 0,
+    }
 
     expired = list(
         session.execute(
@@ -931,15 +1097,42 @@ def reconcile(session: Session) -> dict[str, int]:
         if run is not None and run.status not in TERMINAL_RUN:
             recompute_run(session, run, actor="reconciler")
             counts["runs_recomputed"] += 1
+
+    counts["schedules_fired"] = process_schedules(session)
+    if retention_days and retention_days > 0:
+        counts["runs_purged"] = purge_retention(session, retention_days=retention_days)
     session.flush()
     return counts
 
 
-def publish_outbox(session: Session, *, limit: int = 100) -> int:
-    """Mark due outbox rows published. The delivery sink is the database
-    itself (rows remain as the durable record); external subscribers poll
-    ``GET /outbox``. This keeps the transactional guarantee honest: the
-    event and the state change commit together."""
+def _sign_webhook(secret: str | None, body: bytes) -> str | None:
+    if not secret:
+        return None
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def publish_outbox(
+    session: Session,
+    *,
+    limit: int = 100,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+    webhook_max_attempts: int = 5,
+    timeout_seconds: float = 5.0,
+) -> int:
+    """Deliver due outbox rows.
+
+    Without a webhook URL the database itself is the delivery sink: rows are
+    marked PUBLISHED as the durable record (subscribers poll ``GET /outbox``).
+    With a webhook URL each event is POSTed as JSON with an optional
+    ``X-Latch-Signature: sha256=...`` HMAC header; failures retry with
+    backoff and end in FAILED after ``webhook_max_attempts``.
+
+    Note: delivery happens while holding the row locks in this transaction
+    (bounded by ``timeout_seconds`` per row), which keeps at-least-once
+    semantics simple: a crash mid-delivery redelivers on the next pass.
+    Receivers must therefore be idempotent.
+    """
     now = db_now(session)
     rows = list(
         session.execute(
@@ -953,12 +1146,66 @@ def publish_outbox(session: Session, *, limit: int = 100) -> int:
             .with_for_update(skip_locked=True)
         ).scalars()
     )
-    for row in rows:
-        row.status = "PUBLISHED"
-        row.published_at = now
-        row.attempts = int(row.attempts or 0) + 1
+    delivered = 0
+    client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
+    try:
+        for row in rows:
+            row.attempts = int(row.attempts or 0) + 1
+            if client is None:
+                row.status = "PUBLISHED"
+                row.published_at = now
+                row.last_error = None
+                delivered += 1
+                continue
+            envelope = {
+                "event": row.event_type,
+                "aggregate_type": row.aggregate_type,
+                "aggregate_id": row.aggregate_id,
+                "tenant_id": str(row.tenant_id),
+                "payload": row.payload,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            body = json.dumps(envelope, sort_keys=True, default=str).encode()
+            headers = {
+                "Content-Type": "application/json",
+                "X-Latch-Event": row.event_type,
+                "X-Latch-Delivery-Attempt": str(row.attempts),
+            }
+            signature = _sign_webhook(webhook_secret, body)
+            if signature:
+                headers["X-Latch-Signature"] = signature
+            assert webhook_url is not None
+            try:
+                resp = client.post(webhook_url, content=body, headers=headers)
+                if 200 <= resp.status_code < 300:
+                    row.status = "PUBLISHED"
+                    row.published_at = now
+                    row.last_error = None
+                    delivered += 1
+                    continue
+                last_error = f"webhook returned HTTP {resp.status_code}"
+            except Exception as exc:  # network error: retryable until attempts exhausted
+                last_error = f"{type(exc).__name__}: {exc}"
+            row.last_error = last_error
+            if row.attempts >= webhook_max_attempts:
+                row.status = "FAILED"
+            else:
+                delay = backoff_delay(
+                    {
+                        "initial_delay_seconds": 5.0,
+                        "max_delay_seconds": 300.0,
+                        "multiplier": 2.0,
+                        "jitter": 0.2,
+                    },
+                    row.attempts,
+                    random.random(),
+                )
+                row.next_attempt_at = now + timedelta(seconds=delay)
+    finally:
+        if client is not None:
+            client.close()
     session.flush()
-    return len(rows)
+    return delivered
 
 
 def queue_counts(session: Session, tenant_id: uuid.UUID | None = None) -> dict[str, Any]:

@@ -107,6 +107,13 @@ class LatchClient:
     def logout(self) -> None:
         self._request("POST", "/api/v1/auth/logout")
 
+    def change_password(self, current_password: str, new_password: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/change-password",
+            json={"current_password": current_password, "new_password": new_password},
+        )
+
     def me(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/me")
 
@@ -199,6 +206,39 @@ class LatchClient:
 
     def run_events(self, run_id: str) -> list[dict[str, Any]]:
         return self._paged(f"/api/v1/runs/{run_id}/events")
+
+    def signal_run(
+        self, run_id: str, payload: dict[str, Any] | None = None, signal: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"payload": payload or {}}
+        if signal:
+            body["signal"] = signal
+        return self._request("POST", f"/api/v1/runs/{run_id}/signal", json=body)
+
+    # -- schedules ------------------------------------------------------------------
+    def create_schedule(
+        self,
+        workflow_id: str,
+        cron: str,
+        input: dict[str, Any] | None = None,
+        version: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"workflow_id": workflow_id, "cron": cron, "input": input or {}}
+        if version is not None:
+            body["version"] = version
+        return self._request("POST", "/api/v1/schedules", json=body)
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/schedules")
+
+    def set_schedule_enabled(self, schedule_id: str, enabled: bool) -> dict[str, Any]:
+        return self._request("PATCH", f"/api/v1/schedules/{schedule_id}", json={"enabled": enabled})
+
+    def delete_schedule(self, schedule_id: str) -> None:
+        self._request("DELETE", f"/api/v1/schedules/{schedule_id}")
+
+    def run_retention(self, days: int) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/admin/retention/run", json={"days": days})
 
     def wait_for_run(
         self, run_id: str, timeout_seconds: float = 300.0, poll_seconds: float = 0.5

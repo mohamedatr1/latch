@@ -258,18 +258,106 @@ export function HealthPage() {
 
 export function SettingsPage() {
   const { me } = useAuth();
+  const { isAdmin } = useRole();
   const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<unknown>(null);
+
+  const [currentPw, setCurrentPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [pwError, setPwError] = useState<string | null>(null);
+
+  const [retentionDays, setRetentionDays] = useState("30");
+  const [retBusy, setRetBusy] = useState(false);
+  const [retMsg, setRetMsg] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api.settings().then((s) => { setSettings(s); setError(null); }).catch(setError);
   }, []);
   usePolling(load, 30000);
 
+  const onChangePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setPwMsg(null);
+    setPwError(null);
+    if (newPw !== confirmPw) {
+      setPwError("New password and confirmation do not match.");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await api.changePassword(currentPw, newPw);
+      setPwMsg("Password updated. Other sessions were signed out.");
+      setCurrentPw(""); setNewPw(""); setConfirmPw("");
+    } catch (err) {
+      setPwError(err instanceof ApiError ? `${err.message} (${err.code})` : "Password change failed.");
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const onRunRetention = async (e: FormEvent) => {
+    e.preventDefault();
+    setRetMsg(null);
+    setRetBusy(true);
+    try {
+      const result = await api.runRetention(Number(retentionDays));
+      setRetMsg(`Deleted ${result.deleted_runs} terminal run(s) older than ${result.retention_days} day(s).`);
+    } catch (err) {
+      setRetMsg(err instanceof ApiError ? `Failed: ${err.message} (${err.code})` : "Retention run failed.");
+    } finally {
+      setRetBusy(false);
+    }
+  };
+
   return (
     <div>
       <h1>Settings</h1>
       <p className="subtitle">Runtime configuration is environment-managed (12-factor). Values below are read-only.</p>
+
+      <form className="panel" onSubmit={onChangePassword}>
+        <h2>Change password</h2>
+        {pwMsg && <div className="banner" role="status">{pwMsg}</div>}
+        {pwError && <p className="form-error" role="alert">{pwError}</p>}
+        <div className="form-grid">
+          <Field label="Current password">
+            <input required type="password" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} autoComplete="current-password" />
+          </Field>
+          <Field label="New password">
+            <input required type="password" minLength={8} value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" />
+          </Field>
+          <Field label="Confirm new password">
+            <input required type="password" minLength={8} value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" />
+          </Field>
+        </div>
+        <button type="submit" className="btn" disabled={pwBusy}>
+          {pwBusy ? "Updating…" : "Update password"}
+        </button>
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          Your other sessions are signed out when the password changes.
+        </p>
+      </form>
+
+      {isAdmin && (
+        <form className="panel" onSubmit={onRunRetention}>
+          <h2>Retention cleanup</h2>
+          <p className="muted small" style={{ marginTop: 0 }}>
+            Delete this tenant&apos;s terminal runs (completed / failed / cancelled / timed-out) older than the
+            given number of days, together with their activities, events and outbox rows. This cannot be undone.
+          </p>
+          {retMsg && <div className="banner" role="status">{retMsg}</div>}
+          <div className="form-grid">
+            <Field label="Retention window (days)">
+              <input required type="number" min={1} max={3650} value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} />
+            </Field>
+          </div>
+          <button type="submit" className="btn btn-danger" disabled={retBusy}>
+            {retBusy ? "Running…" : "Run cleanup now"}
+          </button>
+        </form>
+      )}
       {error && !settings ? (
         <ErrorState error={error} onRetry={load} />
       ) : !settings ? (

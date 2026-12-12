@@ -48,7 +48,8 @@ def clean_db() -> Iterator[None]:
         session.execute(
             text(
                 "TRUNCATE tenants, users, sessions, api_keys, workflow_definitions, "
-                "workflow_runs, activity_runs, execution_events, outbox_events, workers "
+                "workflow_runs, activity_runs, execution_events, outbox_events, workers, "
+                "schedules, rate_limit_buckets "
                 "RESTART IDENTITY CASCADE"
             )
         )

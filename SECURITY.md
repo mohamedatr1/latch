@@ -36,8 +36,11 @@ definitions, events, cancel, and listings (`tests/integration/test_api.py`).
   password/secret/token/api_key/authorization/access_token.
 - Security headers: `nosniff`, frame deny, referrer policy. CORS is an
   explicit allowlist (`LATCH_CORS_ORIGINS`).
-- In-memory per-IP rate limiting (`LATCH_RATE_LIMIT_PER_MINUTE`). This is
-  per-process: behind multiple API replicas, enforce limits at the proxy too.
+- Per-IP rate limiting (`LATCH_RATE_LIMIT_PER_MINUTE`) backed by PostgreSQL
+  fixed-window counters (`LATCH_RATE_LIMIT_BACKEND=database`, the default),
+  so limits are shared correctly across API replicas. `memory` remains
+  available for single-process deployments. Webhook payloads are
+  HMAC-SHA256 signed when `LATCH_WEBHOOK_SECRET` is set.
 
 ## Secrets management
 
@@ -49,7 +52,8 @@ via your platform's secret manager. Database passwords are supplied via
 
 - TLS must be terminated at your reverse proxy in production; Latch serves
   plain HTTP itself.
-- Rate limiting is single-process in-memory (see above).
+- Rate limiting fails open if the limiter table is unreachable (logged);
+  keep PostgreSQL highly available and also enforce limits at the edge.
 - Session/API-key tokens in `Authorization` headers must be protected in
   transit (TLS) and at rest by clients; the web UI stores the session token
   in `localStorage`.

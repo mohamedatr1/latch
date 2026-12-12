@@ -39,4 +39,9 @@ Bootstrap the first tenant/admin, then define workflows, register activity
 handlers in worker code (never arbitrary code from definitions), start runs,
 and operate everything from the web UI, REST API, Python SDK, or CLI.
 
+Also included: cron **schedules**, **signals** (park a run until an external
+event arrives), transactional **outbox with signed webhook delivery**,
+multi-instance **database-backed rate limiting**, Prometheus `/metrics`,
+retention cleanup, and self-service password change.
+
 See `ARCHITECTURE.md`, `OPERATIONS.md`, `SECURITY.md`, and `TESTING.md`.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import time
 import uuid
 from collections import defaultdict, deque
@@ -11,11 +13,13 @@ from typing import Any
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from latch.cron import CronSchedule
 
 try:  # OpenTelemetry is optional; no-op tracer when not configured.
     from opentelemetry import trace as _otel_trace  # type: ignore
@@ -37,6 +41,7 @@ from latch.models import (
     ApiKey,
     ExecutionEvent,
     OutboxEvent,
+    Schedule,
     Tenant,
     User,
     Worker,
@@ -243,6 +248,24 @@ def outbox_out(o: OutboxEvent) -> dict:
     }
 
 
+def schedule_out(s: Schedule) -> dict:
+    return {
+        "id": str(s.id),
+        "tenant_id": str(s.tenant_id),
+        "workflow_id": s.workflow_id,
+        "version": s.version,
+        "cron": s.cron_expression,
+        "input": s.input,
+        "enabled": s.enabled,
+        "next_run_at": _iso(s.next_run_at),
+        "last_run_at": _iso(s.last_run_at),
+        "last_run_id": str(s.last_run_id) if s.last_run_id else None,
+        "last_error": s.last_error,
+        "created_at": _iso(s.created_at),
+        "updated_at": _iso(s.updated_at),
+    }
+
+
 def paginate(items: list, total: int, limit: int, offset: int) -> dict:
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -309,6 +332,31 @@ class StartRunIn(BaseModel):
     idempotency_key: str | None = None
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class ScheduleIn(BaseModel):
+    workflow_id: str
+    version: int | None = None
+    cron: str = Field(min_length=9, max_length=120)
+    input: dict[str, Any] = {}
+
+
+class SchedulePatchIn(BaseModel):
+    enabled: bool
+
+
+class SignalIn(BaseModel):
+    signal: str | None = None
+    payload: dict[str, Any] = {}
+
+
+class RetentionIn(BaseModel):
+    days: int = Field(ge=1, le=3650)
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -326,23 +374,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID"],
     )
 
     # -- middleware ------------------------------------------------------
+    def _db_rate_limited(bucket_key: str) -> bool:
+        """Atomic fixed-window counter in PostgreSQL (multi-instance safe)."""
+        session = get_session_factory()()
+        try:
+            window = datetime.now(UTC).replace(second=0, microsecond=0)
+            key = hashlib.sha256(bucket_key.encode()).hexdigest()[:32]
+            count = session.execute(
+                text(
+                    "INSERT INTO rate_limit_buckets (bucket_key, window_start, count) "
+                    "VALUES (:k, :w, 1) "
+                    "ON CONFLICT (bucket_key, window_start) "
+                    "DO UPDATE SET count = rate_limit_buckets.count + 1 "
+                    "RETURNING count"
+                ),
+                {"k": key, "w": window},
+            ).scalar_one()
+            session.execute(
+                text("DELETE FROM rate_limit_buckets WHERE window_start < :old"),
+                {"old": window - timedelta(hours=1)},
+            )
+            session.commit()
+            return int(count) > settings.rate_limit_per_minute
+        except Exception as exc:  # fail open: limiter outage must not take the API down
+            session.rollback()
+            log_event(logger, 30, "rate_limit_db_failed", error=str(exc))
+            return False
+        finally:
+            session.close()
+
     @app.middleware("http")
     async def observe(request: Request, call_next):
         cid = request.headers.get("X-Correlation-ID") or new_correlation_id()
         correlation_id_var.set(cid)
-        # Simple per-IP fixed-window rate limit (single-process; documented).
+        # Per-IP fixed-window rate limit. Default backend is the database
+        # (shared across API replicas); "memory" keeps the old in-process mode.
         bucket_key = request.client.host if request.client else "unknown"
-        bucket = app.state.rate_buckets[bucket_key]
-        now = time.monotonic()
         limit = settings.rate_limit_per_minute
-        while bucket and now - bucket[0] > 60:
-            bucket.popleft()
-        if len(bucket) >= limit:
+        if settings.rate_limit_backend == "database":
+            limited = await asyncio.to_thread(_db_rate_limited, bucket_key)
+        else:
+            bucket = app.state.rate_buckets[bucket_key]
+            now = time.monotonic()
+            while bucket and now - bucket[0] > 60:
+                bucket.popleft()
+            limited = len(bucket) >= limit
+            bucket.append(now)
+        if limited:
             resp = JSONResponse(
                 status_code=429,
                 content={
@@ -356,7 +439,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             resp.headers["X-Correlation-ID"] = cid
             return resp
-        bucket.append(now)
         span_cm = tracer.start_as_current_span("http.request") if tracer else None
         if span_cm is not None:
             with span_cm:
@@ -574,6 +656,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 row.revoked_at = datetime.now(UTC)
                 db.flush()
         return JSONResponse(status_code=204, content=None)
+
+    @app.post("/api/v1/auth/change-password")
+    def change_password(
+        body: ChangePasswordIn, p: Principal = Depends(principal), db: Session = Depends(get_db)
+    ):
+        """Change the caller's password (session users only; API keys have none).
+        Other sessions of this user are revoked so a leaked token dies with the change."""
+        if p.user_id is None:
+            raise _err(403, "FORBIDDEN", "password change requires a user session, not an API key")
+        user = db.get(User, p.user_id)
+        if user is None or not verify_password(body.current_password, user.password_hash):
+            raise _err(401, "UNAUTHENTICATED", "current password is incorrect")
+        user.password_hash = hash_password(body.new_password)
+        db.flush()
+        others = list(
+            db.execute(
+                select(DbSession).where(
+                    DbSession.user_id == user.id,
+                    DbSession.id != p.session_id,
+                    DbSession.revoked_at.is_(None),
+                )
+            ).scalars()
+        )
+        for row in others:
+            row.revoked_at = datetime.now(UTC)
+        db.flush()
+        return {"ok": True}
 
     @app.get("/api/v1/me")
     def me(p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -857,6 +966,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(409, "INVALID_TRANSITION", str(exc)) from None
         return run_out(run, _activities_for(db, run.id))
 
+    @app.post("/api/v1/runs/{run_id}/signal")
+    def signal_run_route(
+        run_id: str, body: SignalIn, p: Principal = Depends(require_operator), db: Session = Depends(get_db)
+    ):
+        """Deliver a signal to a run parked on a wait_signal activity."""
+        run = _get_tenant_run(db, p, run_id)
+        act = engine.signal_activity(db, run, signal_name=body.signal, payload=body.payload, actor=p.actor)
+        if act is None:
+            raise _err(409, "NO_WAITING_ACTIVITY", "no activity in this run is waiting for a signal")
+        return run_out(run, _activities_for(db, run.id))
+
+    # -- schedules -------------------------------------------------------------------
+    @app.post("/api/v1/schedules", status_code=201)
+    def create_schedule(
+        body: ScheduleIn, p: Principal = Depends(require_operator), db: Session = Depends(get_db)
+    ):
+        cron = CronSchedule(body.cron)  # raises ValidationFailed -> 422
+        exists = db.execute(
+            select(WorkflowDefinition).where(
+                WorkflowDefinition.tenant_id == p.tenant_id,
+                WorkflowDefinition.workflow_id == body.workflow_id,
+            )
+        ).first()
+        if exists is None:
+            raise _err(404, "NOT_FOUND", "workflow definition not found")
+        now = datetime.now(UTC)
+        row = Schedule(
+            tenant_id=p.tenant_id,
+            workflow_id=body.workflow_id,
+            version=body.version,
+            cron_expression=cron.expression,
+            input=body.input or {},
+            enabled=True,
+            next_run_at=cron.next_after(now),
+            created_by=p.user_id,
+        )
+        db.add(row)
+        db.flush()
+        return schedule_out(row)
+
+    @app.get("/api/v1/schedules")
+    def list_schedules(
+        p: Principal = Depends(principal),
+        db: Session = Depends(get_db),
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+    ):
+        stmt = select(Schedule).where(Schedule.tenant_id == p.tenant_id)
+        total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+        rows = list(
+            db.execute(stmt.order_by(Schedule.created_at.desc()).limit(limit).offset(offset)).scalars()
+        )
+        return paginate([schedule_out(s) for s in rows], total, limit, offset)
+
+    def _get_tenant_schedule(db: Session, p: Principal, schedule_id: str) -> Schedule:
+        try:
+            sid = uuid.UUID(schedule_id)
+        except ValueError:
+            raise _err(404, "NOT_FOUND", "schedule not found") from None
+        row = db.get(Schedule, sid)
+        if row is None or row.tenant_id != p.tenant_id:
+            raise _err(404, "NOT_FOUND", "schedule not found")
+        return row
+
+    @app.patch("/api/v1/schedules/{schedule_id}")
+    def patch_schedule(
+        schedule_id: str,
+        body: SchedulePatchIn,
+        p: Principal = Depends(require_operator),
+        db: Session = Depends(get_db),
+    ):
+        row = _get_tenant_schedule(db, p, schedule_id)
+        row.enabled = body.enabled
+        if body.enabled and row.next_run_at is None:
+            row.next_run_at = CronSchedule(row.cron_expression).next_after(datetime.now(UTC))
+        db.flush()
+        return schedule_out(row)
+
+    @app.delete("/api/v1/schedules/{schedule_id}", status_code=204)
+    def delete_schedule(
+        schedule_id: str, p: Principal = Depends(require_operator), db: Session = Depends(get_db)
+    ):
+        row = _get_tenant_schedule(db, p, schedule_id)
+        db.delete(row)
+        db.flush()
+        return JSONResponse(status_code=204, content=None)
+
     # -- operations -------------------------------------------------------------------
     @app.get("/api/v1/workers")
     def list_workers(
@@ -972,6 +1168,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "running": data["running"],
             "ready": data["ready"],
         }
+
+    @app.post("/api/v1/admin/retention/run")
+    def run_retention(
+        body: RetentionIn, p: Principal = Depends(require_admin), db: Session = Depends(get_db)
+    ):
+        """Delete this tenant's terminal runs older than ``days`` (admin-only)."""
+        deleted = engine.purge_retention(db, retention_days=body.days, tenant_id=p.tenant_id)
+        db.flush()
+        return {"deleted_runs": deleted, "retention_days": body.days}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics(db: Session = Depends(get_db)):
+        """Prometheus text exposition (aggregate counts only, no tenant data).
+        Configure your scraper to hit this path; restrict it at your proxy."""
+        data = engine.queue_counts(db, None)
+        lines = [
+            "# HELP latch_activities Activities by status",
+            "# TYPE latch_activities gauge",
+        ]
+        for status, count in sorted(data["counts"].items()):
+            lines.append(f'latch_activities{{status="{status}"}} {count}')
+        lines += [
+            "# HELP latch_dead_letter Dead-letter activities",
+            "# TYPE latch_dead_letter gauge",
+            f"latch_dead_letter {data['dead_letter']}",
+            "# HELP latch_queue_ready Activities ready to claim",
+            "# TYPE latch_queue_ready gauge",
+            f"latch_queue_ready {data['ready']}",
+            "# HELP latch_queue_running Activities running",
+            "# TYPE latch_queue_running gauge",
+            f"latch_queue_running {data['running']}",
+            "# HELP latch_queue_retrying Activities scheduled for retry",
+            "# TYPE latch_queue_retrying gauge",
+            f"latch_queue_retrying {data['retrying']}",
+        ]
+        return "\n".join(lines) + "\n"
 
     return app
 

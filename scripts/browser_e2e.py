@@ -256,6 +256,30 @@ def main() -> int:
             page.locator("table tbody").get_by_text("COMPLETED").first.wait_for(timeout=30_000)
             steps.append("runs page lists COMPLETED run")
 
+            page.get_by_role("link", name="Schedules").click()
+            page.get_by_label("Workflow ID").fill("browser-wf")
+            page.get_by_label("Cron expression (minute hour day month weekday)").fill("*/5 * * * *")
+            page.get_by_role("button", name="Create schedule").click()
+            page.get_by_text("Schedule created for browser-wf").wait_for(timeout=30_000)
+            steps.append("schedule created via UI")
+
+            page.get_by_role("link", name="Settings").click()
+            page.get_by_label("Current password").fill("browser-e2e-password-1")
+            page.get_by_label("New password", exact=True).fill("browser-e2e-password-2")
+            page.get_by_label("Confirm new password").fill("browser-e2e-password-2")
+            page.get_by_role("button", name="Update password").click()
+            page.get_by_text("Password updated.").wait_for(timeout=30_000)
+            steps.append("password changed via UI")
+
+            page.get_by_role("button", name="Sign out").click()
+            page.get_by_role("tab", name="Sign in").wait_for(timeout=30_000)
+            page.get_by_label("Tenant slug").fill("acme-e2e")
+            page.get_by_label("Email").fill("admin@acme-e2e.test")
+            page.get_by_label("Password").fill("browser-e2e-password-2")
+            page.get_by_role("button", name="Sign in").click()
+            page.get_by_role("heading", name="Overview").wait_for(timeout=30_000)
+            steps.append("re-login with new password")
+
             shot = ROOT / ".local" / "browser-e2e.png"
             shot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(shot))
@@ -264,7 +288,7 @@ def main() -> int:
             browser.close()
 
         EVIDENCE["steps"] = steps
-        EVIDENCE["passed"] = len(steps) == 5 and not EVIDENCE["page_errors"]
+        EVIDENCE["passed"] = len(steps) == 8 and not EVIDENCE["page_errors"]
         if EVIDENCE["page_errors"]:
             EVIDENCE["passed"] = False
     except Exception as exc:  # noqa: BLE001 - report and exit nonzero

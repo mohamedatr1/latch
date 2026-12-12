@@ -28,10 +28,17 @@
 
 - **Browser E2E** (`scripts/browser_e2e.py`): starts the API (scratch DB),
   sample worker, and built UI as subprocesses, then drives headless
-  Chromium (Playwright) through bootstrap → create definition → start run →
-  COMPLETED → workers → runs, asserting on rendered DOM with zero page
-  errors. This caught two real UI bugs (template JSON shape; run-detail
+  Chromium (Playwright) through 8 steps — bootstrap → create definition →
+  start run → COMPLETED → workers → runs → create schedule → change
+  password → re-login — asserting on rendered DOM with zero page errors.
+  This caught two real UI bugs (template JSON shape; run-detail
   initial-load deadlock) that unit/API tests could not see.
+- **Feature tests**: cron parser (steps/ranges/lists/DOM-DOW OR-rule/leap
+  day), signal park→resume (engine + API), schedule firing exactly once,
+  retention purge, webhook delivery against a real local HTTP server
+  (200 → PUBLISHED with valid HMAC; 500 → retry → FAILED), change-password
+  flow incl. old-password rejection, DB-backed rate limiting (429 after
+  limit), Prometheus `/metrics` exposition.
 
 ## Running
 

@@ -90,8 +90,14 @@ class Worker:
             try:
 
                 def _rec(session):
-                    result = engine.reconcile(session)
-                    published = engine.publish_outbox(session)
+                    result = engine.reconcile(session, retention_days=self.settings.retention_days)
+                    published = engine.publish_outbox(
+                        session,
+                        webhook_url=self.settings.webhook_url,
+                        webhook_secret=self.settings.webhook_secret,
+                        webhook_max_attempts=self.settings.webhook_max_attempts,
+                        timeout_seconds=self.settings.webhook_timeout_seconds,
+                    )
                     return {**result, "outbox_published": published}
 
                 counts = await self._run_db(_rec)
@@ -144,6 +150,23 @@ class Worker:
                     f"no handler registered for activity type {task.activity_type}",
                     "UNKNOWN_HANDLER",
                     "permanent",
+                )
+                return
+            if task.activity_type == "wait_signal" and "_signal" not in task.input:
+                result = await self._run_db(
+                    engine.park_activity,
+                    task.activity_pk,
+                    self.worker_id,
+                    task.fencing_token,
+                    task.input.get("signal"),
+                )
+                log_event(
+                    logger,
+                    20,
+                    "activity.parked",
+                    activity_id=task.activity_id,
+                    run_id=str(task.run_id),
+                    result=result,
                 )
                 return
             try:

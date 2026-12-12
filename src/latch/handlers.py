@@ -87,6 +87,12 @@ async def _flaky(input: dict[str, Any], ctx: ActivityContext) -> dict[str, Any]:
     return {"ok": True, "attempts": ctx.attempt}
 
 
+async def _wait_signal(input: dict[str, Any], ctx: ActivityContext) -> dict[str, Any]:
+    """Completes after a signal has been delivered (worker parks the
+    activity in WAITING_SIGNAL until then; see engine.park_activity)."""
+    return {"signal": input.get("_signal"), "waited": True}
+
+
 async def _upper(input: dict[str, Any], ctx: ActivityContext) -> dict[str, Any]:
     text = input.get("text")
     if not isinstance(text, str):
@@ -101,4 +107,5 @@ def builtin_handlers() -> HandlerRegistry:
     registry.register("sleep", _sleep)
     registry.register("flaky", _flaky)
     registry.register("upper", _upper)
+    registry.register("wait_signal", _wait_signal)
     return registry

@@ -498,3 +498,225 @@ async def test_outbox_publishes_pending_rows(tenant_a):
         assert pending == 0
     finally:
         db.close()
+
+
+async def test_signal_parks_then_resumes_run(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {"id": "approve", "type": "wait_signal", "input": {"signal": "approval"}},
+                {"id": "after", "type": "echo", "depends_on": ["approve"]},
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        assert act.status == "WAITING_SIGNAL"
+        assert get_run(db, run.id).status == "WAITING"
+        got = engine.signal_activity(
+            db,
+            get_run(db, run.id),
+            signal_name="approval",
+            payload={"by": "mohamed"},
+            actor="test",
+        )
+        db.commit()
+        assert got is not None and got.status == "READY"
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+        acts = {a.activity_id: a for a in activities(db, run.id)}
+        assert acts["approve"].output["signal"] == {"by": "mohamed"}
+    finally:
+        db.close()
+
+
+async def test_due_schedule_fires_once(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+    from latch.models import Schedule
+
+    db = get_session_factory()()
+    try:
+        define(db, tenant_id)
+        db.commit()
+        schedule = Schedule(
+            tenant_id=tenant_id,
+            workflow_id="wf",
+            version=None,
+            cron_expression="* * * * *",
+            input={},
+            enabled=True,
+            next_run_at=engine.db_now(db) - timedelta(seconds=30),
+        )
+        db.add(schedule)
+        db.commit()
+        fired = engine.process_schedules(db)
+        db.commit()
+        assert fired == 1
+    finally:
+        db.close()
+    db = get_session_factory()()
+    try:
+        db.expire_all()
+        schedule = db.execute(select(Schedule)).scalar_one()
+        assert schedule.last_run_id is not None
+        assert schedule.next_run_at is not None and schedule.next_run_at > engine.db_now(db)
+        # Not due again immediately.
+        assert engine.process_schedules(db) == 0
+        db.commit()
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        db.expire_all()
+        schedule = db.execute(select(Schedule)).scalar_one()
+        assert get_run(db, schedule.last_run_id).status == "COMPLETED"
+    finally:
+        db.close()
+
+
+async def test_retention_purge_deletes_old_terminal_runs(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        old_run, _ = start(db, tenant_id, definition)
+        new_run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        db.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.id == old_run.id)
+            .values(finished_at=engine.db_now(db) - timedelta(days=40))
+        )
+        db.commit()
+        deleted = engine.purge_retention(db, retention_days=30, tenant_id=tenant_id)
+        db.commit()
+        assert deleted == 1
+        assert get_run(db, old_run.id) is None
+        assert get_run(db, new_run.id) is not None
+    finally:
+        db.close()
+
+
+def _start_receiver(status_by_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length)
+            received.append((self.path, dict(self.headers), body))
+            code = status_by_path.get(self.path, 200)
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):  # noqa: D102
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, received
+
+
+def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
+    import hashlib
+    import hmac
+    import json
+
+    from latch.db import get_session_factory
+
+    tenant_id = tenant_a[0]
+    server, received = _start_receiver({"/ok": 200, "/fail": 500})
+    port = server.server_address[1]
+    secret = "test-secret"
+    try:
+        db = get_session_factory()()
+        try:
+            row_ok = engine.add_outbox(
+                db,
+                tenant_id=tenant_id,
+                aggregate_type="workflow_run",
+                aggregate_id="run-ok",
+                event_type="run.completed",
+                payload={"x": 1},
+            )
+            row_fail = engine.add_outbox(
+                db,
+                tenant_id=tenant_id,
+                aggregate_type="workflow_run",
+                aggregate_id="run-fail",
+                event_type="run.completed",
+                payload={"x": 2},
+            )
+            db.flush()
+            ok_id = row_ok.id
+            _ = row_fail.id
+            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/ok", webhook_secret=secret)
+            db.commit()
+            # rows published by the /ok pass only affects rows delivered there;
+            # both rows went to /ok in this pass, so deliver fail separately below.
+            db.expire_all()
+            got = db.get(OutboxEvent, ok_id)
+            assert got.status == "PUBLISHED" and got.attempts == 1
+            _path, headers, body = received[0]
+            expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+            assert headers.get("X-Latch-Signature") == expected
+            assert json.loads(body)["payload"] == {"x": 1}
+
+            # Failing endpoint: retries with backoff, then FAILED at max attempts.
+            row2 = engine.add_outbox(
+                db,
+                tenant_id=tenant_id,
+                aggregate_type="workflow_run",
+                aggregate_id="run-fail2",
+                event_type="run.failed",
+                payload={"y": 3},
+            )
+            db.commit()
+            fail2_id = row2.id
+            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            db.commit()
+            db.expire_all()
+            got2 = db.get(OutboxEvent, fail2_id)
+            assert got2.status == "PENDING" and got2.attempts == 1 and got2.next_attempt_at is not None
+            db.execute(
+                update(OutboxEvent)
+                .where(OutboxEvent.id == fail2_id)
+                .values(next_attempt_at=engine.db_now(db))
+            )
+            db.commit()
+            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            db.commit()
+            db.expire_all()
+            got2 = db.get(OutboxEvent, fail2_id)
+            assert got2.status == "FAILED" and got2.attempts == 2 and got2.last_error
+        finally:
+            db.close()
+    finally:
+        server.shutdown()

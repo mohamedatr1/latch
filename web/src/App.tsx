@@ -6,6 +6,7 @@ import LoginPage from "./pages/Login";
 import OverviewPage from "./pages/Overview";
 import DefinitionsPage from "./pages/Definitions";
 import RunsPage from "./pages/Runs";
+import SchedulesPage from "./pages/Schedules";
 import RunDetailPage from "./pages/RunDetail";
 import { DeadLetterPage, QueuePage, WorkersPage } from "./pages/Ops";
 import { CredentialsPage, HealthPage, SettingsPage } from "./pages/Admin";
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="definitions" element={<DefinitionsPage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:id" element={<RunDetailPage />} />
+        <Route path="schedules" element={<SchedulesPage />} />
         <Route path="workers" element={<WorkersPage />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="dead-letter" element={<DeadLetterPage />} />
