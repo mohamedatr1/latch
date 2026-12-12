@@ -26,6 +26,13 @@
 - **Backup/restore** (`scripts/backup_restore_test.py`): `pg_dump` →
   scratch DB restore → per-table row-count comparison.
 
+- **Browser E2E** (`scripts/browser_e2e.py`): starts the API (scratch DB),
+  sample worker, and built UI as subprocesses, then drives headless
+  Chromium (Playwright) through bootstrap → create definition → start run →
+  COMPLETED → workers → runs, asserting on rendered DOM with zero page
+  errors. This caught two real UI bugs (template JSON shape; run-detail
+  initial-load deadlock) that unit/API tests could not see.
+
 ## Running
 
 ```bash
@@ -37,6 +44,7 @@ ruff format --check src tests examples scripts
 mypy src/latch
 alembic upgrade head && alembic downgrade base && alembic upgrade head
 python scripts/failure_injection.py
+python scripts/browser_e2e.py   # rebuilds web/ with VITE_API_URL=http://127.0.0.1:8011; needs Chromium (Playwright)
 python scripts/load_test.py --runs 100 --activities 3 --workers 4
 python scripts/backup_restore_test.py
 ```

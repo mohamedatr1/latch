@@ -2,26 +2,26 @@
 
 ## Installation
 
-### Docker Compose (recommended for evaluation/small production)
-
-```bash
-cp .env.example .env        # set LATCH_DB_PASSWORD to a long random value
-docker compose up --build -d
-docker compose run --rm api latch-migrate
-```
-
-API on `:8000`, web UI on `:5173`, PostgreSQL on `:5432` (internal in
-production deployments — remove the host port mapping if you colocate).
-
-### Native (Linux production pattern)
+Native installation on Linux, Windows, or macOS (no container runtime needed).
+You need Python 3.11+ (3.12 recommended), Node.js 20+, and a reachable
+PostgreSQL 16 instance (local or managed).
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install .
 export DATABASE_URL=postgresql+psycopg://user:pw@db-host:5432/latch
 alembic upgrade head
-latch-server     # uvicorn, port $LATCH_PORT
+latch-server     # uvicorn, port $LATCH_PORT (default 8000)
 latch-worker     # register custom handlers via LATCH_HANDLERS=module:dict
 ```
+
+Web UI:
+
+```bash
+cd web && npm install && npm run build && npm run preview   # http://localhost:4173
+```
+
+For production, serve the built `web/dist` from any static host/proxy and set
+`VITE_API_URL` at build time to the public API URL (see `.env.example`).
 
 Run API and workers under your supervisor/systemd with graceful restarts;
 workers drain in-flight tasks briefly, then stop claiming.

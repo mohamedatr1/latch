@@ -9,29 +9,31 @@ dependency (no Redis, no Kafka).
 > idempotent if they perform external side effects. Latch never claims
 > exactly-once execution of external effects it does not control.
 
-## Quick start (Docker Compose)
+## Quick start (native — Windows/Linux/macOS, no Docker required)
 
-```bash
-cp .env.example .env   # set LATCH_DB_PASSWORD
-docker compose up --build
-docker compose run --rm api latch-migrate
-```
-
-- API: http://localhost:8000 — health at `/health/live`
-- Web UI: http://localhost:5173
-
-## Quick start (native, Windows/Linux/macOS)
-
-Requires Python 3.11+ and a reachable PostgreSQL 16 database.
+Requires Python 3.11+ (3.12 recommended), Node.js 20+, and a reachable
+PostgreSQL 16 database.
 
 ```bash
 python -m venv .venv
 .venv/bin/python -m pip install -e ".[dev]"        # Windows: .venv\Scripts\python.exe
-export DATABASE_URL=postgresql+psycopg://latch@localhost:5432/latch
+export DATABASE_URL=postgresql+psycopg://latch@localhost:5432/latch   # your PG16
 alembic upgrade head
 latch-server                                       # API on :8000
-latch-worker                                       # worker with built-in handlers
+latch-worker                                       # worker with built-in handlers (separate terminal)
 ```
+
+Web UI (separate terminal):
+
+```bash
+cd web
+npm install
+npm run build
+npm run preview                                    # http://localhost:4173 (dev: npm run dev → :5173)
+```
+
+- API: http://localhost:8000 — health at `/health/live`
+- Web UI: http://localhost:4173
 
 Bootstrap the first tenant/admin, then define workflows, register activity
 handlers in worker code (never arbitrary code from definitions), start runs,

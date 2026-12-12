@@ -23,7 +23,8 @@ export default function RunDetailPage() {
   }, [id]);
 
   const terminal = run ? TERMINAL.has(run.status) : false;
-  usePolling(load, terminal ? 30000 : 3000, Boolean(run));
+  // Always poll (also performs the initial load); slow down once terminal.
+  usePolling(load, terminal ? 30000 : 3000, true);
 
   if (error && !run) return <ErrorState error={error} onRetry={load} />;
   if (!run) return <Spinner label="Loading run…" />;

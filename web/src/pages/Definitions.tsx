@@ -6,12 +6,10 @@ import { EmptyState, ErrorState, Field, fmtDate, JsonView, Modal, Pager, Spinner
 import type { Definition } from "../types";
 
 const TEMPLATE = JSON.stringify(
-  {
-    activities: [
-      { id: "greet", type: "echo", input: { text: "hello" } },
-      { id: "shout", type: "upper", input: { text: "hello" }, depends_on: ["greet"] },
-    ],
-  },
+  [
+    { id: "greet", type: "echo", input: { text: "hello" } },
+    { id: "shout", type: "upper", input: { text: "hello" }, depends_on: ["greet"] },
+  ],
   null,
   2,
 );
