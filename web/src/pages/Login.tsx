@@ -45,7 +45,7 @@ export default function LoginPage() {
     <div className="login-wrap">
       <div className="login-card">
         <div className="brand" style={{ padding: 0, marginBottom: 6 }}>
-          <span className="brand-mark" aria-hidden="true">⌐</span>
+          <span className="brand-mark" aria-hidden="true">L</span>
           <span className="brand-name">Latch</span>
         </div>
         <p className="muted" style={{ marginTop: 0 }}>

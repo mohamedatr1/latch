@@ -154,7 +154,7 @@ export function Layout() {
       return null;
     }
   })();
-  const [theme, setTheme] = useState<string>(stored === "light" ? "light" : "dark");
+  const [theme, setTheme] = useState<string>(stored === "dark" ? "dark" : "light");
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -177,7 +177,7 @@ export function Layout() {
       </a>
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">⌐</span>
+          <span className="brand-mark" aria-hidden="true">L</span>
           <span className="brand-name">Latch</span>
         </div>
         <nav aria-label="Primary">

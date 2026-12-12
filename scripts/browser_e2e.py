@@ -226,7 +226,7 @@ def main() -> int:
             page.get_by_label("Admin email").fill("admin@acme-e2e.test")
             page.get_by_label("Password").fill("browser-e2e-password-1")
             page.get_by_role("button", name="Create tenant & admin").click()
-            page.get_by_text("Overview", exact=True).wait_for(timeout=30_000)
+            page.get_by_role("heading", name="Overview").wait_for(timeout=30_000)
             steps.append("bootstrap via UI -> Overview")
             EVIDENCE["overview_tenant"] = "Acme E2E" in page.content()
 
