@@ -287,6 +287,51 @@ class LatchClient:
         params = {"status": status} if status else {}
         return self._paged("/api/v1/outbox", params)
 
+    # -- platform admin ---------------------------------------------------------
+    def list_platform_tenants(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/platform/tenants")
+
+    def create_platform_tenant(
+        self, name: str, slug: str, admin_email: str, admin_password: str
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/platform/tenants",
+            json={
+                "name": name,
+                "slug": slug,
+                "admin_email": admin_email,
+                "admin_password": admin_password,
+            },
+        )
+
+    def set_tenant_suspended(self, tenant_id: str, suspended: bool) -> dict[str, Any]:
+        return self._request("PATCH", f"/api/v1/platform/tenants/{tenant_id}", json={"suspended": suspended})
+
+    def pending_signals(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/signals/pending")
+
+    def deliver_signal(self, activity_pk: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/signals/activities/{activity_pk}/deliver",
+            json={"payload": payload or {}},
+        )
+
+    def list_notifications(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/notifications")
+
+    def create_notification(
+        self, name: str, kind: str, target: str, events: list[str] | None = None, secret: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"name": name, "kind": kind, "target": target, "events": events or []}
+        if secret:
+            body["secret"] = secret
+        return self._request("POST", "/api/v1/notifications", json=body)
+
+    def delete_notification(self, channel_id: str) -> None:
+        self._request("DELETE", f"/api/v1/notifications/{channel_id}")
+
     def settings(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/settings")
 
