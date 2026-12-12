@@ -53,6 +53,7 @@ from latch.models import (
 )
 from latch.observability import (
     configure_logging,
+    configure_tracing,
     correlation_id_var,
     get_logger,
     log_event,
@@ -357,6 +358,15 @@ class RetentionIn(BaseModel):
     days: int = Field(ge=1, le=3650)
 
 
+class QuotasIn(BaseModel):
+    max_runs_per_day: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_active_runs: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class RollbackIn(BaseModel):
+    version: int = Field(ge=1)
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -365,6 +375,7 @@ class RetentionIn(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+    configure_tracing("latch-api")
     app = FastAPI(title="Latch", version="1.0.0", description="Durable workflow execution engine")
     app.state.settings = settings
     buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -877,6 +888,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(404, "NOT_FOUND", "workflow not found")
         return definition_out(row)
 
+    @app.post("/api/v1/workflows/{workflow_id}/rollback", status_code=201)
+    def rollback_workflow(
+        workflow_id: str,
+        body: RollbackIn,
+        p: Principal = Depends(require_operator),
+        db: Session = Depends(get_db),
+    ):
+        """Publish a new latest version identical to an older version.
+
+        History stays immutable: rollback creates a new version (vN+1) whose
+        definition copies the target version, so existing runs are untouched.
+        """
+        source = db.execute(
+            select(WorkflowDefinition).where(
+                WorkflowDefinition.tenant_id == p.tenant_id,
+                WorkflowDefinition.workflow_id == workflow_id,
+                WorkflowDefinition.version == body.version,
+            )
+        ).scalar_one_or_none()
+        if source is None:
+            raise _err(404, "NOT_FOUND", "workflow version not found")
+        specs, timeout = validate_definition(
+            workflow_id,
+            source.definition.get("activities", []),
+            source.timeout_seconds,
+            settings.max_payload_bytes,
+        )
+        row = engine.create_definition(
+            db,
+            tenant_id=p.tenant_id,
+            workflow_id=workflow_id,
+            name=source.name,
+            description=source.description,
+            timeout_seconds=timeout,
+            specs=specs,
+            created_by=p.user_id,
+        )
+        db.flush()
+        return definition_out(row)
+
     # -- runs -----------------------------------------------------------------------
     @app.post("/api/v1/runs", status_code=201)
     def start_run_route(
@@ -896,6 +947,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ).scalar_one_or_none()
         if definition is None:
             raise _err(404, "NOT_FOUND", "workflow definition not found")
+        # Tenant quotas (idempotent replays of an existing run are exempt).
+        tenant_row = db.get(Tenant, p.tenant_id)
+        existing = engine.find_run_by_idempotency(db, p.tenant_id, idem) if idem else None
+        if tenant_row is not None and existing is None:
+            if tenant_row.max_active_runs and tenant_row.max_active_runs > 0:
+                active = db.execute(
+                    select(func.count())
+                    .select_from(WorkflowRun)
+                    .where(
+                        WorkflowRun.tenant_id == p.tenant_id,
+                        WorkflowRun.status.in_(["PENDING", "RUNNING", "WAITING"]),
+                    )
+                ).scalar_one()
+                if int(active) >= tenant_row.max_active_runs:
+                    raise _err(
+                        429,
+                        "QUOTA_EXCEEDED",
+                        f"active-run quota reached ({tenant_row.max_active_runs})",
+                        {
+                            "limit": tenant_row.max_active_runs,
+                            "current": int(active),
+                            "quota": "max_active_runs",
+                        },
+                    )
+            if tenant_row.max_runs_per_day and tenant_row.max_runs_per_day > 0:
+                day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+                today = db.execute(
+                    select(func.count())
+                    .select_from(WorkflowRun)
+                    .where(WorkflowRun.tenant_id == p.tenant_id, WorkflowRun.created_at >= day_start)
+                ).scalar_one()
+                if int(today) >= tenant_row.max_runs_per_day:
+                    raise _err(
+                        429,
+                        "QUOTA_EXCEEDED",
+                        f"daily-run quota reached ({tenant_row.max_runs_per_day})",
+                        {
+                            "limit": tenant_row.max_runs_per_day,
+                            "current": int(today),
+                            "quota": "max_runs_per_day",
+                        },
+                    )
         run, created = engine.start_run(
             db,
             tenant_id=p.tenant_id,
@@ -1128,6 +1221,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             .select_from(ActivityRun)
             .where(ActivityRun.tenant_id == p.tenant_id, ActivityRun.status == "DEAD_LETTER")
         ).scalar_one()
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        runs_today = db.execute(
+            select(func.count())
+            .select_from(WorkflowRun)
+            .where(WorkflowRun.tenant_id == p.tenant_id, WorkflowRun.created_at >= day_start)
+        ).scalar_one()
+        active_runs = db.execute(
+            select(func.count())
+            .select_from(WorkflowRun)
+            .where(
+                WorkflowRun.tenant_id == p.tenant_id,
+                WorkflowRun.status.in_(["PENDING", "RUNNING", "WAITING"]),
+            )
+        ).scalar_one()
         return {
             "tenant": tenant_out(tenant) if tenant else None,
             "definitions": int(definitions),
@@ -1135,6 +1242,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "workers_active": int(workers_active),
             "api_keys_active": int(keys_active),
             "dead_letter": int(dead),
+            "quotas": {
+                "max_runs_per_day": int(tenant.max_runs_per_day or 0) if tenant else 0,
+                "max_active_runs": int(tenant.max_active_runs or 0) if tenant else 0,
+                "runs_today": int(runs_today),
+                "active_runs": int(active_runs),
+            },
+        }
+
+    @app.patch("/api/v1/tenants/me/quotas")
+    def patch_quotas(body: QuotasIn, p: Principal = Depends(require_admin), db: Session = Depends(get_db)):
+        tenant = db.get(Tenant, p.tenant_id)
+        if tenant is None:
+            raise _err(404, "NOT_FOUND", "tenant not found")
+        if body.max_runs_per_day is not None:
+            tenant.max_runs_per_day = body.max_runs_per_day
+        if body.max_active_runs is not None:
+            tenant.max_active_runs = body.max_active_runs
+        db.flush()
+        return {
+            "tenant_slug": tenant.slug,
+            "max_runs_per_day": int(tenant.max_runs_per_day or 0),
+            "max_active_runs": int(tenant.max_active_runs or 0),
         }
 
     @app.get("/api/v1/outbox")

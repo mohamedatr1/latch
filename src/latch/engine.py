@@ -464,6 +464,7 @@ def retry_run(session: Session, run: WorkflowRun, actor: str) -> WorkflowRun:
             act.finished_at = None
             act.worker_id = None
             act.lease_expires_at = None
+            act.signal_deadline_at = None
             act.fencing_token = int(act.fencing_token or 0) + 1  # invalidate stale workers
             act.status = "PENDING"
             act.next_attempt_at = db_now(session)
@@ -641,6 +642,7 @@ def complete_activity(
     if guarded is None:
         return "lease_lost"
     act, run, now = guarded
+    act.signal_deadline_at = None
     if run.cancel_requested and run.status not in TERMINAL_RUN:
         act.status = "CANCELLED"
         act.finished_at = now
@@ -707,6 +709,7 @@ def fail_activity(
     if guarded is None:
         return "lease_lost"
     act, run, now = guarded
+    act.signal_deadline_at = None
     actor = f"worker:{worker_id}"
     run_terminal = run.status in TERMINAL_RUN
 
@@ -823,6 +826,9 @@ def park_activity(
     act, run, now = guarded
     act.status = "WAITING_SIGNAL"
     act.lease_expires_at = None
+    timeout_s = (act.input or {}).get("signal_timeout_seconds")
+    if isinstance(timeout_s, int | float) and timeout_s and float(timeout_s) > 0:
+        act.signal_deadline_at = now + timedelta(seconds=float(timeout_s))
     if signal_name:
         merged = dict(act.input or {})
         merged.setdefault("signal", signal_name)
@@ -869,6 +875,7 @@ def signal_activity(
     merged["_signal"] = payload
     act.input = merged
     act.status = "READY"
+    act.signal_deadline_at = None
     act.next_attempt_at = now
     add_event(
         session,
@@ -1031,6 +1038,7 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
         "runs_recomputed": 0,
         "schedules_fired": 0,
         "runs_purged": 0,
+        "signals_timed_out": 0,
     }
 
     expired = list(
@@ -1091,6 +1099,56 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
         _cancel_siblings(session, run, "reconciler")
         _set_run_terminal(session, run, "TIMED_OUT", "reconciler", error="workflow deadline exceeded")
         counts["runs_timed_out"] += 1
+
+    # Signal deadlines: parked activities whose signal never arrived.
+    signal_timed_out = list(
+        session.execute(
+            select(ActivityRun)
+            .where(
+                ActivityRun.status == "WAITING_SIGNAL",
+                ActivityRun.signal_deadline_at.is_not(None),
+                ActivityRun.signal_deadline_at <= now,
+            )
+            .limit(100)
+        ).scalars()
+    )
+    for act in signal_timed_out:
+        affected_runs.add(act.run_id)
+        on_timeout = (act.input or {}).get("on_signal_timeout", "fail")
+        act.signal_deadline_at = None
+        if on_timeout == "continue":
+            merged = dict(act.input or {})
+            merged["_signal"] = {"timeout": True, "signal": merged.get("signal")}
+            act.input = merged
+            act.status = "READY"
+            act.next_attempt_at = now
+            add_event(
+                session,
+                tenant_id=act.tenant_id,
+                run_id=act.run_id,
+                activity_id=act.activity_id,
+                event_type="activity.signal_timeout_continue",
+                from_status="WAITING_SIGNAL",
+                to_status="READY",
+                actor="reconciler",
+            )
+        else:
+            act.status = "FAILED"
+            act.finished_at = now
+            act.error = "signal deadline exceeded"
+            act.error_code = "SIGNAL_TIMEOUT"
+            add_event(
+                session,
+                tenant_id=act.tenant_id,
+                run_id=act.run_id,
+                activity_id=act.activity_id,
+                event_type="activity.signal_timeout",
+                from_status="WAITING_SIGNAL",
+                to_status="FAILED",
+                actor="reconciler",
+                message=act.error,
+            )
+        counts["signals_timed_out"] += 1
 
     for run_id in affected_runs:
         run = session.get(WorkflowRun, run_id)

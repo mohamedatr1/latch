@@ -140,6 +140,12 @@ export interface Usage {
   workers_active: number;
   api_keys_active: number;
   dead_letter: number;
+  quotas?: {
+    max_runs_per_day: number;
+    max_active_runs: number;
+    runs_today: number;
+    active_runs: number;
+  };
 }
 
 export interface ApiKey {

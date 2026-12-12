@@ -720,3 +720,90 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
             db.close()
     finally:
         server.shutdown()
+
+
+async def _parked_run(db, tenant_id, on_timeout):
+    definition = define(
+        db,
+        tenant_id,
+        activities=[
+            {
+                "id": "approve",
+                "type": "wait_signal",
+                "input": {
+                    "signal": "approval",
+                    "signal_timeout_seconds": 3600,
+                    "on_signal_timeout": on_timeout,
+                },
+            },
+            {"id": "after", "type": "echo", "depends_on": ["approve"]},
+        ],
+    )
+    run, _ = start(db, tenant_id, definition)
+    return run
+
+
+async def test_signal_timeout_continue_resumes(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        run = await _parked_run(db, tenant_id, "continue")
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        assert act.status == "WAITING_SIGNAL" and act.signal_deadline_at is not None
+        db.execute(
+            update(ActivityRun)
+            .where(ActivityRun.id == act.id)
+            .values(signal_deadline_at=engine.db_now(db) - timedelta(seconds=1))
+        )
+        db.commit()
+        counts = engine.reconcile(db)
+        db.commit()
+        assert counts["signals_timed_out"] == 1
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        assert act.status == "READY"
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        assert act.output["signal"]["timeout"] is True
+    finally:
+        db.close()
+
+
+async def test_signal_timeout_fail_fails_run(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        run = await _parked_run(db, tenant_id, "fail")
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        db.execute(
+            update(ActivityRun)
+            .where(ActivityRun.id == act.id)
+            .values(signal_deadline_at=engine.db_now(db) - timedelta(seconds=1))
+        )
+        db.commit()
+        counts = engine.reconcile(db)
+        db.commit()
+        assert counts["signals_timed_out"] == 1
+        act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
+        assert act.status == "FAILED" and act.error_code == "SIGNAL_TIMEOUT"
+        assert get_run(db, run.id).status == "FAILED"
+    finally:
+        db.close()

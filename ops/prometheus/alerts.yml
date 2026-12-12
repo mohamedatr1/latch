@@ -1,0 +1,38 @@
+groups:
+  - name: latch
+    rules:
+      - alert: LatchApiDown
+        expr: up{job="latch"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Latch API is unreachable (scrape failing for 2m)"
+          description: "Prometheus cannot scrape /metrics; check the API process and /health/ready."
+
+      - alert: LatchDeadLetterGrowth
+        expr: latch_dead_letter > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dead-letter activities present in Latch"
+          description: "{{ $value }} activit(ies) exhausted retries. Inspect the Dead letter page, fix the cause, retry the parent runs."
+
+      - alert: LatchQueueStuck
+        expr: latch_queue_ready > 20
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latch ready queue is building up"
+          description: "{{ $value }} activities are ready but unclaimed — check worker capacity/health on the Workers page."
+
+      - alert: LatchRetryStorm
+        expr: rate(latch_queue_retrying[10m]) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High retry activity in Latch"
+          description: "Many activities are cycling through retries; check downstream dependencies and error details on recent failed runs."

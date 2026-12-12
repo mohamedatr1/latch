@@ -1,0 +1,20 @@
+[Unit]
+Description=Latch API (durable workflow engine)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=latch
+Group=latch
+WorkingDirectory=/opt/latch
+EnvironmentFile=/opt/latch/.env
+ExecStart=/opt/latch/.venv/bin/latch-server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/latch
+
+[Install]
+WantedBy=multi-user.target

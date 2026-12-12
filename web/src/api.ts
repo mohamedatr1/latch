@@ -144,6 +144,14 @@ export const api = {
   deleteSchedule: (id: string) => request<void>("DELETE", `/api/v1/schedules/${id}`),
   runRetention: (days: number) =>
     request<{ deleted_runs: number; retention_days: number }>("POST", "/api/v1/admin/retention/run", { days }),
+  rollbackWorkflow: (workflowId: string, version: number) =>
+    request<Definition>("POST", `/api/v1/workflows/${workflowId}/rollback`, { version }),
+  setQuotas: (b: { max_runs_per_day?: number; max_active_runs?: number }) =>
+    request<{ tenant_slug: string; max_runs_per_day: number; max_active_runs: number }>(
+      "PATCH",
+      "/api/v1/tenants/me/quotas",
+      b,
+    ),
 
   listWorkers: (limit = 50, offset = 0) =>
     request<Paged<Worker>>("GET", `/api/v1/workers?limit=${limit}&offset=${offset}`),

@@ -237,6 +237,19 @@ class LatchClient:
     def delete_schedule(self, schedule_id: str) -> None:
         self._request("DELETE", f"/api/v1/schedules/{schedule_id}")
 
+    def rollback_workflow(self, workflow_id: str, version: int) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/workflows/{workflow_id}/rollback", json={"version": version})
+
+    def set_quotas(
+        self, max_runs_per_day: int | None = None, max_active_runs: int | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if max_runs_per_day is not None:
+            body["max_runs_per_day"] = max_runs_per_day
+        if max_active_runs is not None:
+            body["max_active_runs"] = max_active_runs
+        return self._request("PATCH", "/api/v1/tenants/me/quotas", json=body)
+
     def run_retention(self, days: int) -> dict[str, Any]:
         return self._request("POST", "/api/v1/admin/retention/run", json={"days": days})
 

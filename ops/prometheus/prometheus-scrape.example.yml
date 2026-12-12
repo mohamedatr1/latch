@@ -1,0 +1,12 @@
+# Example Prometheus scrape config for Latch (merge into your prometheus.yml).
+# Latch exposes aggregate, tenant-free counts at GET /metrics.
+scrape_configs:
+  - job_name: "latch"
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets: ["localhost:8000"]  # your Latch API host:port
+    # If you protect /metrics at your reverse proxy, add credentials here:
+    # authorization:
+    #   type: Bearer
+    #   credentials: <token>

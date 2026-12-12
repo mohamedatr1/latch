@@ -55,6 +55,8 @@ jobs:
         run: python scripts/backup_restore_test.py --host 127.0.0.1 --port 5432 --user latch --source latch_test
       - name: Dependency audit
         run: pip-audit --strict
+      - name: Deployment scripts syntax
+        run: bash -n deploy/install.sh && echo "install.sh syntax OK"
 
   frontend:
     runs-on: ubuntu-latest

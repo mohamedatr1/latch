@@ -214,12 +214,23 @@ def main() -> int:
             page.on("response", _on_resp)
             EVIDENCE["api_log"] = api_log
 
-            page.goto(f"http://127.0.0.1:{WEB_PORT}/", wait_until="networkidle")
-            try:
-                page.get_by_role("tab", name="First-run setup").wait_for(timeout=15_000)
-            except Exception:
-                EVIDENCE["first_dom"] = page.inner_text("body")[:1500]
-                page.reload(wait_until="networkidle")
+            # Chromium on this host flakes intermittently on first load; retry.
+            loaded = False
+            for _attempt in range(4):
+                try:
+                    page.goto(f"http://127.0.0.1:{WEB_PORT}/", wait_until="domcontentloaded", timeout=30_000)
+                    page.get_by_role("tab", name="First-run setup").wait_for(timeout=15_000)
+                    loaded = True
+                    break
+                except Exception:
+                    with suppress(Exception):
+                        EVIDENCE["first_dom"] = page.inner_text("body")[:1500]
+                    page.reload(wait_until="domcontentloaded", timeout=30_000)
+                    page.get_by_role("tab", name="First-run setup").wait_for(timeout=15_000)
+                    loaded = True
+                    break
+            if not loaded:
+                raise RuntimeError("login page never became ready after retries")
             page.get_by_role("tab", name="First-run setup").click()
             page.get_by_label("Tenant name").fill("Acme E2E")
             page.get_by_label("Tenant slug").fill("acme-e2e")
@@ -232,8 +243,11 @@ def main() -> int:
 
             page.get_by_role("link", name="Workflow definitions").click()
             page.get_by_label("Workflow ID").fill("browser-wf")
-            page.get_by_label("Name").fill("Browser WF")
-            # Activities textarea keeps the pre-filled template (echo -> upper).
+            page.get_by_label("Name", exact=True).fill("Browser WF")
+            # Visual builder: default template has 2 steps; add a third.
+            page.get_by_role("button", name="+ Add step").click()
+            page.get_by_label("Step name").last.fill("extra-e2e")
+            page.get_by_text("Flow preview").wait_for(timeout=30_000)
             page.get_by_role("button", name="Create definition version").click()
             try:
                 page.get_by_text("Created browser-wf v1").wait_for(timeout=15_000)
@@ -300,6 +314,9 @@ def main() -> int:
     finally:
         for proc in reversed(procs):
             kill(proc)
+        # venv trampolines can leave uvicorn children behind; sweep by port.
+        ensure_port_free(API_PORT)
+        ensure_port_free(WEB_PORT)
     print(json.dumps(EVIDENCE, indent=2))
     return 0 if EVIDENCE.get("passed") else 1
 

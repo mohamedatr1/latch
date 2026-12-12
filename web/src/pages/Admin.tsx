@@ -340,6 +340,8 @@ export function SettingsPage() {
         </p>
       </form>
 
+      {isAdmin && <QuotasPanel />}
+
       {isAdmin && (
         <form className="panel" onSubmit={onRunRetention}>
           <h2>Retention cleanup</h2>
@@ -390,5 +392,69 @@ export function SettingsPage() {
         </p>
       </div>
     </div>
+  );
+}
+
+function QuotasPanel() {
+  const [perDay, setPerDay] = useState<string>("");
+  const [active, setActive] = useState<string>("");
+  const [usageLine, setUsageLine] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api.usage()
+      .then((u) => {
+        if (u.quotas) {
+          setPerDay(String(u.quotas.max_runs_per_day));
+          setActive(String(u.quotas.max_active_runs));
+          setUsageLine(
+            `Today: ${u.quotas.runs_today} run(s) started · ${u.quotas.active_runs} currently active`,
+          );
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+  usePolling(load, 30000);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try {
+      const r = await api.setQuotas({
+        max_runs_per_day: Number(perDay) || 0,
+        max_active_runs: Number(active) || 0,
+      });
+      setMsg(`Quotas saved: at most ${r.max_runs_per_day || "∞"} run(s)/day and ${r.max_active_runs || "∞"} active run(s).`);
+      load();
+    } catch (err) {
+      setMsg(err instanceof ApiError ? `Failed: ${err.message} (${err.code})` : "Save failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="panel" onSubmit={submit}>
+      <h2>Usage limits (quotas)</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Protect this tenant from runaway automation. Exceeding a limit returns HTTP 429
+        when starting runs. <strong>0 = no limit.</strong>
+        {usageLine ? <> {usageLine}.</> : null}
+      </p>
+      {msg && <div className="banner" role="status">{msg}</div>}
+      <div className="form-grid">
+        <Field label="Max runs per day (0 = unlimited)">
+          <input type="number" min={0} value={perDay} onChange={(e) => setPerDay(e.target.value)} />
+        </Field>
+        <Field label="Max active runs at once (0 = unlimited)">
+          <input type="number" min={0} value={active} onChange={(e) => setActive(e.target.value)} />
+        </Field>
+      </div>
+      <button type="submit" className="btn" disabled={busy}>
+        {busy ? "Saving…" : "Save limits"}
+      </button>
+    </form>
   );
 }

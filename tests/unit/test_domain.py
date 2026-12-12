@@ -106,3 +106,21 @@ def test_redact_strips_sensitive_keys_recursively():
     assert out["password"] == "<redacted>"
     assert out["nested"][0]["api_key"] == "<redacted>"
     assert out["nested"][0]["ok"] == 1
+
+
+def test_otel_exporter_configures_when_endpoint_set(monkeypatch):
+    from latch.observability import configure_tracing, get_tracer
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
+    assert configure_tracing("latch-test") is True
+    tracer = get_tracer()
+    assert tracer is not None
+    with tracer.start_as_current_span("unit-smoke"):
+        pass
+
+
+def test_otel_noop_without_endpoint(monkeypatch):
+    from latch.observability import configure_tracing
+
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    assert configure_tracing("latch-test") is False

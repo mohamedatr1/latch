@@ -45,6 +45,9 @@ class Tenant(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    # Per-tenant quotas (0 = unlimited). Enforced on run creation.
+    max_runs_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_active_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts()
 
 
@@ -177,6 +180,7 @@ class ActivityRun(Base):
     worker_id: Mapped[str | None] = mapped_column(String(80), index=True)
     fencing_token: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signal_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

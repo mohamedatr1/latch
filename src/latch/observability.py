@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from contextvars import ContextVar
 from typing import Any
@@ -61,3 +62,46 @@ def get_logger(name: str) -> logging.Logger:
 
 def log_event(logger: logging.Logger, level: int, message: str, **fields: Any) -> None:
     logger.log(level, message, extra={"extra_fields": fields})
+
+
+_tracer: Any = None
+
+
+def get_tracer() -> Any:
+    """Return the OpenTelemetry tracer, or None when OTEL is unavailable."""
+    global _tracer
+    if _tracer is None:
+        try:
+            from opentelemetry import trace
+
+            _tracer = trace.get_tracer("latch")
+        except Exception:
+            _tracer = False
+    return _tracer or None
+
+
+def configure_tracing(service_name: str = "latch") -> bool:
+    """Wire an OTLP/HTTP exporter when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+
+    No-op (returns False) when unset or the SDK/exporter packages are
+    unavailable — the API already uses a no-op tracer in that case.
+    """
+    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if not endpoint:
+        return False
+    try:
+        from opentelemetry import trace
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        resource = Resource.create({"service.name": os.environ.get("OTEL_SERVICE_NAME", service_name)})
+        provider = TracerProvider(resource=resource)
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+        trace.set_tracer_provider(provider)
+        get_logger("observability").info("tracing configured endpoint=%s", endpoint)
+        return True
+    except Exception as exc:  # exporter misconfiguration must not break the app
+        get_logger("observability").warning("tracing setup failed: %s", exc)
+        return False

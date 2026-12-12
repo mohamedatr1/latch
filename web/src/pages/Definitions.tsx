@@ -1,18 +1,236 @@
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useRole } from "../auth";
-import { EmptyState, ErrorState, Field, fmtDate, JsonView, Modal, Pager, Spinner, usePolling } from "../components";
+import {
+  ConfirmButton,
+  EmptyState,
+  ErrorState,
+  Field,
+  fmtDate,
+  JsonView,
+  Modal,
+  Pager,
+  Spinner,
+  usePolling,
+} from "../components";
 import type { Definition } from "../types";
 
-const TEMPLATE = JSON.stringify(
-  [
-    { id: "greet", type: "echo", input: { text: "hello" } },
-    { id: "shout", type: "upper", input: { text: "hello" }, depends_on: ["greet"] },
-  ],
-  null,
-  2,
-);
+/* ------------------------------------------------------------------ */
+/* Visual workflow builder                                            */
+/* ------------------------------------------------------------------ */
+
+interface Row {
+  key: number;
+  id: string;
+  type: string;
+  dependsOn: string[];
+  timeout: string;
+  maxAttempts: string;
+  inputJson: string;
+}
+
+let rowSeq = 0;
+function newRow(partial: Partial<Row> = {}): Row {
+  rowSeq += 1;
+  return {
+    key: rowSeq,
+    id: partial.id ?? `step${rowSeq}`,
+    type: partial.type ?? "echo",
+    dependsOn: partial.dependsOn ?? [],
+    timeout: partial.timeout ?? "60",
+    maxAttempts: partial.maxAttempts ?? "3",
+    inputJson: partial.inputJson ?? "{}",
+  };
+}
+
+const HANDLER_HINTS: [string, string][] = [
+  ["echo", "Copy the input back (demo)"],
+  ["upper", "Shout the text (uppercase)"],
+  ["sleep", "Wait some seconds: {\"seconds\": 5}"],
+  ["flaky", "Demo: fails N times, then succeeds: {\"fail_times\": 2}"],
+  ["noop", "Do nothing, succeed"],
+  ["wait_signal", "Pause until someone sends a signal: {\"signal\": \"approval\"}"],
+  ["greet", "Say hello: {\"name\": \"world\"}"],
+];
+
+interface Template {
+  name: string;
+  workflowId: string;
+  workflowName: string;
+  rows: Partial<Row>[];
+}
+
+const TEMPLATES: Template[] = [
+  {
+    name: "Hello world",
+    workflowId: "hello",
+    workflowName: "Hello workflow",
+    rows: [
+      { id: "greet", type: "echo", inputJson: '{"text": "hello"}' },
+      { id: "shout", type: "upper", inputJson: '{"text": "hello"}', dependsOn: ["greet"] },
+    ],
+  },
+  {
+    name: "Order fulfilment",
+    workflowId: "order-fulfilment",
+    workflowName: "Order fulfilment",
+    rows: [
+      { id: "validate", type: "echo", inputJson: '{"order": "1001"}' },
+      { id: "charge", type: "flaky", inputJson: '{"fail_times": 1}', dependsOn: ["validate"], maxAttempts: "3" },
+      { id: "ship", type: "sleep", inputJson: '{"seconds": 1}', dependsOn: ["charge"] },
+    ],
+  },
+  {
+    name: "Approval flow",
+    workflowId: "approval-flow",
+    workflowName: "Approval flow",
+    rows: [
+      { id: "approval", type: "wait_signal", inputJson: '{"signal": "approval"}' },
+      { id: "done", type: "upper", inputJson: '{"text": "approved"}', dependsOn: ["approval"] },
+    ],
+  },
+];
+
+function validateRows(rows: Row[]): string[] {
+  const errors: string[] = [];
+  const ids = rows.map((r) => r.id.trim());
+  if (rows.length === 0) errors.push("Add at least one step.");
+  const seen = new Set<string>();
+  for (const [i, id] of ids.entries()) {
+    if (!id) errors.push(`Step ${i + 1} needs a name.`);
+    else if (seen.has(id)) errors.push(`Duplicate step name: ${id}`);
+    seen.add(id);
+  }
+  for (const row of rows) {
+    if (!row.type.trim()) errors.push(`Step "${row.id || "?"}" needs a task type.`);
+    for (const dep of row.dependsOn) {
+      if (!seen.has(dep)) errors.push(`Step "${row.id}" runs after unknown step "${dep}".`);
+      if (dep === row.id) errors.push(`Step "${row.id}" cannot run after itself.`);
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.inputJson || "{}");
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        errors.push(`Step "${row.id}" input must be a JSON object.`);
+      }
+    } catch {
+      errors.push(`Step "${row.id}" input is not valid JSON.`);
+    }
+  }
+  // Cycle check (Kahn)
+  const indegree = new Map<string, number>(ids.map((id) => [id, 0]));
+  const outgoing = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const row of rows) {
+    for (const dep of row.dependsOn) {
+      if (outgoing.has(dep) && indegree.has(row.id)) {
+        outgoing.get(dep)!.push(row.id);
+        indegree.set(row.id, (indegree.get(row.id) ?? 0) + 1);
+      }
+    }
+  }
+  const queue = [...indegree.entries()].filter(([, d]) => d === 0).map(([id]) => id);
+  let visited = 0;
+  while (queue.length) {
+    const node = queue.pop()!;
+    visited += 1;
+    for (const nxt of outgoing.get(node) ?? []) {
+      const d = (indegree.get(nxt) ?? 0) - 1;
+      indegree.set(nxt, d);
+      if (d === 0) queue.push(nxt);
+    }
+  }
+  if (visited < ids.length) errors.push("The steps form a cycle — check “Runs after”.");
+  return errors;
+}
+
+function DagPreview({ rows }: { rows: Row[] }) {
+  const layout = useMemo(() => {
+    const byId = new Map(rows.map((r) => [r.id.trim(), r]));
+    const levelOf = new Map<string, number>();
+    const compute = (id: string, guard: Set<string>): number => {
+      if (levelOf.has(id)) return levelOf.get(id)!;
+      if (guard.has(id)) return 0;
+      guard.add(id);
+      const row = byId.get(id);
+      let lvl = 0;
+      for (const dep of row?.dependsOn ?? []) {
+        if (byId.has(dep)) lvl = Math.max(lvl, compute(dep, guard) + 1);
+      }
+      guard.delete(id);
+      levelOf.set(id, lvl);
+      return lvl;
+    };
+    for (const r of rows) compute(r.id.trim(), new Set());
+    const levels = new Map<number, string[]>();
+    for (const [id, lvl] of levelOf.entries()) {
+      if (!levels.has(lvl)) levels.set(lvl, []);
+      levels.get(lvl)!.push(id);
+    }
+    const pos = new Map<string, { x: number; y: number }>();
+    const W = 118, H = 36, GX = 148, GY = 52;
+    let maxX = 0, maxY = 0;
+    for (const [lvl, ids] of [...levels.entries()].sort((a, b) => a[0] - b[0])) {
+      ids.forEach((id, i) => {
+        const x = 8 + lvl * GX;
+        const y = 8 + i * GY;
+        pos.set(id, { x, y });
+        maxX = Math.max(maxX, x + W);
+        maxY = Math.max(maxY, y + H);
+      });
+    }
+    return { pos, W, H, width: maxX + 8, height: maxY + 8 };
+  }, [rows]);
+
+  if (rows.length === 0) return <p className="muted small">Add steps to see the flow preview.</p>;
+  const edges: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (const row of rows) {
+    const target = layout.pos.get(row.id.trim());
+    if (!target) continue;
+    for (const dep of row.dependsOn) {
+      const source = layout.pos.get(dep);
+      if (source) {
+        edges.push({ x1: source.x + layout.W, y1: source.y + layout.H / 2, x2: target.x, y2: target.y + layout.H / 2 });
+      }
+    }
+  }
+  return (
+    <svg
+      viewBox={`0 0 ${layout.width} ${layout.height}`}
+      width="100%"
+      style={{ maxWidth: 640, height: "auto", display: "block" }}
+      role="img"
+      aria-label="Workflow flow preview"
+    >
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10z" fill="var(--border-strong)" />
+        </marker>
+      </defs>
+      {edges.map((e, i) => (
+        <line key={i} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke="var(--border-strong)" strokeWidth="1.5" markerEnd="url(#arrow)" />
+      ))}
+      {rows.map((row) => {
+        const p = layout.pos.get(row.id.trim());
+        if (!p) return null;
+        return (
+          <g key={row.key}>
+            <rect x={p.x} y={p.y} width={layout.W} height={layout.H} rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" />
+            <text x={p.x + layout.W / 2} y={p.y + 15} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--text)">
+              {(row.id.trim() || "?").slice(0, 16)}
+            </text>
+            <text x={p.x + layout.W / 2} y={p.y + 29} textAnchor="middle" fontSize="9.5" fill="var(--muted)">
+              {(row.type.trim() || "—").slice(0, 18)}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                               */
+/* ------------------------------------------------------------------ */
 
 export default function DefinitionsPage() {
   const { canOperate } = useRole();
@@ -27,13 +245,17 @@ export default function DefinitionsPage() {
   const [workflowId, setWorkflowId] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [timeout, setTimeout] = useState("");
-  const [activitiesJson, setActivitiesJson] = useState(TEMPLATE);
+  const [overallTimeout, setOverallTimeout] = useState("");
+  const [rows, setRows] = useState<Row[]>(() =>
+    TEMPLATES[0].rows.map((r) => newRow(r)),
+  );
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const [viewing, setViewing] = useState<Definition | null>(null);
   const [starting, setStarting] = useState<Definition | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
 
   const load = useCallback(() => {
     api.listDefinitions(null, limit, offset)
@@ -43,17 +265,35 @@ export default function DefinitionsPage() {
 
   usePolling(load, 15000);
 
+  const rowErrors = useMemo(() => validateRows(rows), [rows]);
+
+  const updateRow = (key: number, patch: Partial<Row>) => {
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const applyTemplate = (t: Template) => {
+    setWorkflowId(t.workflowId);
+    setName(t.workflowName);
+    setRows(t.rows.map((r) => newRow(r)));
+    setFormError(null);
+  };
+
   const onCreate = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setNotice(null);
-    let activities: unknown;
-    try {
-      activities = JSON.parse(activitiesJson);
-    } catch {
-      setFormError("Activities is not valid JSON.");
+    if (rowErrors.length) {
+      setFormError(rowErrors[0]);
       return;
     }
+    const activities = rows.map((r) => ({
+      id: r.id.trim(),
+      type: r.type.trim(),
+      depends_on: r.dependsOn,
+      input: JSON.parse(r.inputJson || "{}") as Record<string, unknown>,
+      timeout_seconds: Number(r.timeout) || 60,
+      max_attempts: Number(r.maxAttempts) || 3,
+    }));
     setCreating(true);
     try {
       const body: Record<string, unknown> = {
@@ -62,10 +302,10 @@ export default function DefinitionsPage() {
         activities,
       };
       if (description.trim()) body.description = description.trim();
-      if (timeout.trim()) body.timeout_seconds = Number(timeout);
+      if (overallTimeout.trim()) body.timeout_seconds = Number(overallTimeout);
       const created = await api.createDefinition(body);
       setNotice(`Created ${created.workflow_id} v${created.version}.`);
-      setWorkflowId(""); setName(""); setDescription(""); setTimeout("");
+      setWorkflowId(""); setName(""); setDescription(""); setOverallTimeout("");
       setOffset(0);
       load();
     } catch (err) {
@@ -75,15 +315,59 @@ export default function DefinitionsPage() {
     }
   };
 
+  const onRollback = async (d: Definition) => {
+    setNotice(null);
+    setError(null);
+    try {
+      const created = await api.rollbackWorkflow(d.workflow_id, d.version);
+      setNotice(`Rolled back ${d.workflow_id} to v${d.version} — published as new v${created.version}.`);
+      setOffset(0);
+      load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err : new Error("Rollback failed."));
+    }
+  };
+
+  const toggleCompare = (id: string) => {
+    setCompareIds((ids) => {
+      if (ids.includes(id)) return ids.filter((x) => x !== id);
+      return [...ids.slice(-1), id];
+    });
+  };
+
+  const comparePair = useMemo(() => {
+    if (compareIds.length !== 2 || !items) return null;
+    const a = items.find((d) => d.id === compareIds[0]);
+    const b = items.find((d) => d.id === compareIds[1]);
+    return a && b ? [a, b] as const : null;
+  }, [compareIds, items]);
+
+  const latestVersionByWorkflow = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of items ?? []) {
+      map.set(d.workflow_id, Math.max(map.get(d.workflow_id) ?? 0, d.version));
+    }
+    return map;
+  }, [items]);
+
   return (
     <div>
       <h1>Workflow definitions</h1>
-      <p className="subtitle">Versioned, immutable definitions. Publishing a new version never changes existing runs.</p>
+      <p className="subtitle">Build a workflow from steps. Publishing a new version never changes runs that already started.</p>
       {notice && <div className="banner" role="status">{notice}<button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotice(null)}>Dismiss</button></div>}
 
       {canOperate && (
         <form className="panel" onSubmit={onCreate}>
-          <h2>Create a new version</h2>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <h2 style={{ margin: 0 }}>Create a new version</h2>
+            <span className="spacer" />
+            <span className="muted small">Start from a template:</span>
+            {TEMPLATES.map((t) => (
+              <button key={t.name} type="button" className="btn btn-secondary btn-sm" onClick={() => applyTemplate(t)}>
+                {t.name}
+              </button>
+            ))}
+          </div>
           {formError && <p className="form-error" role="alert">{formError}</p>}
           <div className="form-grid">
             <Field label="Workflow ID">
@@ -95,31 +379,152 @@ export default function DefinitionsPage() {
             <Field label="Description (optional)">
               <input value={description} onChange={(e) => setDescription(e.target.value)} />
             </Field>
-            <Field label="Overall timeout seconds (optional)">
-              <input type="number" min={1} value={timeout} onChange={(e) => setTimeout(e.target.value)} placeholder="e.g. 3600" />
+            <Field label="Overall time limit in seconds (optional)">
+              <input type="number" min={1} value={overallTimeout} onChange={(e) => setOverallTimeout(e.target.value)} placeholder="e.g. 3600" />
             </Field>
           </div>
-          <Field label="Activities (JSON array: id, type, depends_on, input, timeout_seconds, max_attempts, retry)">
-            <textarea className="mono" value={activitiesJson} onChange={(e) => setActivitiesJson(e.target.value)} rows={9} spellCheck={false} />
-          </Field>
-          <button type="submit" className="btn" disabled={creating}>
-            {creating ? "Creating…" : "Create definition version"}
+
+          <h2 style={{ marginTop: 8 }}>Steps</h2>
+          <p className="muted small" style={{ marginTop: 0 }}>
+            Drag steps to reorder. Each step says what to do and what must finish before it (“Runs after”).
+          </p>
+          {rows.map((row, idx) => (
+            <div
+              key={row.key}
+              className="panel"
+              style={{ marginBottom: 10, padding: "12px 16px", ...(dragIndex === idx ? { opacity: 0.55 } : {}) }}
+              draggable
+              onDragStart={() => setDragIndex(idx)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (dragIndex === null || dragIndex === idx) return;
+                setRows((rs) => {
+                  const next = [...rs];
+                  const [moved] = next.splice(dragIndex, 1);
+                  next.splice(idx, 0, moved);
+                  return next;
+                });
+                setDragIndex(null);
+              }}
+              onDragEnd={() => setDragIndex(null)}
+            >
+              <div className="row" style={{ marginBottom: 8 }}>
+                <span className="muted" aria-hidden="true" title="Drag to reorder" style={{ cursor: "grab" }}>⠿</span>
+                <strong>Step {idx + 1}</strong>
+                <span className="spacer" />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  aria-label={`Remove step ${row.id || idx + 1}`}
+                  onClick={() => setRows((rs) => rs.filter((r) => r.key !== row.key))}
+                >
+                  Remove
+                </button>
+              </div>
+              <div className="form-grid">
+                <Field label="Step name">
+                  <input
+                    required
+                    value={row.id}
+                    onChange={(e) => updateRow(row.key, { id: e.target.value })}
+                    placeholder="e.g. charge-payment"
+                  />
+                </Field>
+                <Field label="What should it do? (task type)">
+                  <input
+                    required
+                    value={row.type}
+                    onChange={(e) => updateRow(row.key, { type: e.target.value })}
+                    list="handler-hints"
+                    placeholder="echo"
+                  />
+                </Field>
+                <Field label="Seconds allowed">
+                  <input type="number" min={1} max={3600} value={row.timeout} onChange={(e) => updateRow(row.key, { timeout: e.target.value })} />
+                </Field>
+                <Field label="Attempts allowed">
+                  <input type="number" min={1} max={20} value={row.maxAttempts} onChange={(e) => updateRow(row.key, { maxAttempts: e.target.value })} />
+                </Field>
+              </div>
+              <Field label="Runs after (empty = start immediately)">
+                <span className="row">
+                  {rows.filter((r) => r.key !== row.key && r.id.trim()).map((other) => (
+                    <label key={other.key} className="row" style={{ gap: 5, fontWeight: 500, fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        style={{ width: "auto", minHeight: 0 }}
+                        checked={row.dependsOn.includes(other.id.trim())}
+                        onChange={(e) =>
+                          updateRow(row.key, {
+                            dependsOn: e.target.checked
+                              ? [...row.dependsOn, other.id.trim()]
+                              : row.dependsOn.filter((d) => d !== other.id.trim()),
+                          })
+                        }
+                      />
+                      {other.id.trim()}
+                    </label>
+                  ))}
+                  {rows.filter((r) => r.key !== row.key && r.id.trim()).length === 0 && (
+                    <span className="muted small">No other steps yet</span>
+                  )}
+                </span>
+              </Field>
+              <Field label="Input (JSON — the step’s data)">
+                <textarea
+                  className="mono"
+                  value={row.inputJson}
+                  onChange={(e) => updateRow(row.key, { inputJson: e.target.value })}
+                  rows={2}
+                  spellCheck={false}
+                />
+              </Field>
+            </div>
+          ))}
+          <datalist id="handler-hints">
+            {HANDLER_HINTS.map(([value, label]) => (
+              <option key={value} value={value} label={label} />
+            ))}
+          </datalist>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setRows((rs) => [...rs, newRow()])}
+          >
+            + Add step
           </button>
+
+          <h2 style={{ marginTop: 18 }}>Flow preview</h2>
+          <DagPreview rows={rows} />
+          {rowErrors.length > 0 && (
+            <div className="banner banner-error" role="alert" style={{ marginTop: 10 }}>
+              {rowErrors[0]}
+            </div>
+          )}
+
+          <div style={{ marginTop: 14 }}>
+            <button type="submit" className="btn" disabled={creating || rowErrors.length > 0}>
+              {creating ? "Creating…" : "Create definition version"}
+            </button>
+          </div>
         </form>
       )}
+
+      {comparePair && <DiffPanel a={comparePair[0]} b={comparePair[1]} />}
 
       {error && !items ? (
         <ErrorState error={error} onRetry={load} />
       ) : !items ? (
         <Spinner label="Loading definitions…" />
       ) : items.length === 0 ? (
-        <EmptyState message="No workflow definitions yet. Create one above (or via the API/SDK/CLI)." />
+        <EmptyState message="No workflow definitions yet. Create your first one above — try a template to get started in seconds." />
       ) : (
         <>
           <div className="panel table-wrap" style={{ padding: 0 }}>
             <table className="table">
               <thead>
-                <tr><th>Workflow</th><th>Version</th><th>Activities</th><th>Created</th><th>Actions</th></tr>
+                <tr><th>Workflow</th><th>Version</th><th>Steps</th><th>Created</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {items.map((d) => (
@@ -136,6 +541,23 @@ export default function DefinitionsPage() {
                         <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewing(d)}>View</button>
                         {canOperate && (
                           <button type="button" className="btn btn-sm" onClick={() => setStarting(d)}>Start run</button>
+                        )}
+                        <label className="row" style={{ gap: 5, fontWeight: 500, fontSize: 12.5 }}>
+                          <input
+                            type="checkbox"
+                            style={{ width: "auto", minHeight: 0 }}
+                            checked={compareIds.includes(d.id)}
+                            onChange={() => toggleCompare(d.id)}
+                          />
+                          Compare
+                        </label>
+                        {canOperate && d.version < (latestVersionByWorkflow.get(d.workflow_id) ?? d.version) && (
+                          <ConfirmButton
+                            label="Rollback"
+                            confirmLabel={`Publish v${d.version} as latest`}
+                            className="btn btn-secondary btn-sm"
+                            onConfirm={() => void onRollback(d)}
+                          />
                         )}
                       </span>
                     </td>
@@ -167,6 +589,50 @@ export default function DefinitionsPage() {
           onClose={() => setStarting(null)}
           onStarted={(runId) => { setStarting(null); navigate(`/runs/${runId}`); }}
         />
+      )}
+    </div>
+  );
+}
+
+function DiffPanel({ a, b }: { a: Definition; b: Definition }) {
+  const actsA = new Map((a.definition.activities ?? []).map((x) => [x.id, x]));
+  const actsB = new Map((b.definition.activities ?? []).map((x) => [x.id, x]));
+  const lines: { kind: string; text: string }[] = [];
+  for (const id of actsB.keys()) {
+    if (!actsA.has(id)) lines.push({ kind: "added", text: `Added step “${id}” (${actsB.get(id)?.type})` });
+  }
+  for (const id of actsA.keys()) {
+    if (!actsB.has(id)) lines.push({ kind: "removed", text: `Removed step “${id}” (${actsA.get(id)?.type})` });
+  }
+  for (const [id, actB] of actsB.entries()) {
+    const actA = actsA.get(id);
+    if (!actA) continue;
+    const fields = ["type", "depends_on", "timeout_seconds", "max_attempts"] as const;
+    for (const f of fields) {
+      const va = JSON.stringify(actA[f] ?? (f === "depends_on" ? [] : undefined));
+      const vb = JSON.stringify(actB[f] ?? (f === "depends_on" ? [] : undefined));
+      if (va !== vb) lines.push({ kind: "changed", text: `Step “${id}” ${f}: ${va} → ${vb}` });
+    }
+    if (JSON.stringify(actA.input ?? {}) !== JSON.stringify(actB.input ?? {})) {
+      lines.push({ kind: "changed", text: `Step “${id}” input changed` });
+    }
+  }
+  if (a.timeout_seconds !== b.timeout_seconds) {
+    lines.push({ kind: "changed", text: `Overall timeout: ${a.timeout_seconds ?? "—"} → ${b.timeout_seconds ?? "—"}` });
+  }
+  return (
+    <div className="panel">
+      <h2>Comparing {a.workflow_id} v{a.version} → v{b.version}</h2>
+      {lines.length === 0 ? (
+        <p className="muted">No differences in steps or settings between these versions.</p>
+      ) : (
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          {lines.map((l, i) => (
+            <li key={i} style={{ padding: "3px 0" }}>
+              <strong>[{l.kind}]</strong> {l.text}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

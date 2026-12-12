@@ -318,6 +318,89 @@ async def test_signal_api_and_prometheus_metrics(client, tenant_a):
     assert 'latch_activities{status="COMPLETED"}' in metrics.text
 
 
+def test_quotas_enforced_and_admin_only(client, tenant_a):
+    _, _, token = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+
+    patched = client.patch(
+        "/api/v1/tenants/me/quotas", headers=auth(token), json={"max_active_runs": 1, "max_runs_per_day": 0}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["max_active_runs"] == 1
+
+    first = client.post(
+        "/api/v1/runs", headers=auth(token), json={"workflow_id": "wf", "idempotency_key": "q-ok"}
+    )
+    assert first.status_code == 201, first.text
+    blocked = client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": "wf"})
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "QUOTA_EXCEEDED"
+
+    # Idempotent replay of the existing run is exempt from the quota.
+    replay = client.post(
+        "/api/v1/runs", headers=auth(token), json={"workflow_id": "wf", "idempotency_key": "q-ok"}
+    )
+    assert replay.status_code == 200
+    assert replay.json()["id"] == first.json()["id"]
+
+    usage = client.get("/api/v1/tenants/me/usage", headers=auth(token)).json()
+    assert usage["quotas"]["max_active_runs"] == 1
+    assert usage["quotas"]["active_runs"] >= 1
+
+    # Viewer cannot change quotas.
+    from tests.conftest import make_tenant
+
+    _, _, viewer_token = make_tenant("quota-viewer", "v@quota.test", "viewer")
+    denied = client.patch(
+        "/api/v1/tenants/me/quotas", headers=auth(viewer_token), json={"max_active_runs": 5}
+    )
+    assert denied.status_code == 403
+
+
+def test_rollback_publishes_new_version(client, tenant_a, tenant_b):
+    _, _, token_a = tenant_a
+    _, _, token_b = tenant_b
+    v1 = client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token_a),
+        json={
+            "workflow_id": "wf",
+            "name": "WF",
+            "activities": [{"id": "a", "type": "echo", "input": {"v": 1}}],
+        },
+    ).json()
+    v2 = client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token_a),
+        json={
+            "workflow_id": "wf",
+            "name": "WF",
+            "activities": [{"id": "a", "type": "echo", "input": {"v": 2}}],
+        },
+    ).json()
+    assert (v1["version"], v2["version"]) == (1, 2)
+
+    rolled = client.post("/api/v1/workflows/wf/rollback", headers=auth(token_a), json={"version": 1})
+    assert rolled.status_code == 201, rolled.text
+    assert rolled.json()["version"] == 3
+    assert rolled.json()["definition"]["activities"][0]["input"] == {"v": 1}
+
+    # Cross-tenant rollback is a 404.
+    assert (
+        client.post("/api/v1/workflows/wf/rollback", headers=auth(token_b), json={"version": 1}).status_code
+        == 404
+    )
+    # Unknown version is a 404.
+    assert (
+        client.post("/api/v1/workflows/wf/rollback", headers=auth(token_a), json={"version": 99}).status_code
+        == 404
+    )
+
+
 def test_database_rate_limiting(client):
     from fastapi.testclient import TestClient
 

@@ -23,7 +23,7 @@ from latch.config import Settings, get_settings
 from latch.db import get_session_factory
 from latch.domain import PermanentError, TransientError
 from latch.handlers import ActivityContext, HandlerRegistry, builtin_handlers
-from latch.observability import configure_logging, get_logger, log_event
+from latch.observability import configure_logging, configure_tracing, get_logger, get_tracer, log_event
 
 logger = get_logger("worker")
 
@@ -170,7 +170,18 @@ class Worker:
                 )
                 return
             try:
-                output = await asyncio.wait_for(handler(task.input, ctx), timeout=task.timeout_seconds)
+                tracer = get_tracer()
+                if tracer is not None:
+                    with tracer.start_as_current_span("activity.execute") as span:
+                        span.set_attribute("latch.activity_id", task.activity_id)
+                        span.set_attribute("latch.activity_type", task.activity_type)
+                        span.set_attribute("latch.run_id", str(task.run_id))
+                        span.set_attribute("latch.attempt", task.attempt)
+                        output = await asyncio.wait_for(
+                            handler(task.input, ctx), timeout=task.timeout_seconds
+                        )
+                else:
+                    output = await asyncio.wait_for(handler(task.input, ctx), timeout=task.timeout_seconds)
             except asyncio.CancelledError:
                 if cancel_requested.is_set():
                     await self._fail(task, "cancelled by request", "CANCELLED", "cancelled")
@@ -331,6 +342,7 @@ def build_default_worker(settings: Settings | None = None) -> Worker:
 async def _amain() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
+    configure_tracing("latch-worker")
     worker = build_default_worker(settings)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

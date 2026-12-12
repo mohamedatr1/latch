@@ -92,6 +92,10 @@ verification. Test restores regularly; an untested backup is not a backup.
   until `POST /api/v1/runs/{id}/signal` delivers a payload (optional signal
   name filter). The run shows as `WAITING`; the payload reaches the activity
   as `_signal` on resume. The run-detail page has a signal form.
+- **Signal timeouts**: a `wait_signal` activity input may set
+  `signal_timeout_seconds` and `on_signal_timeout: "fail"` (default: activity
+  fails with `SIGNAL_TIMEOUT`) or `"continue"` (resume with a
+  `{"timeout": true}` payload). Enforced by the reconciler.
 - **Retention**: set `LATCH_RETENTION_DAYS` (>0) and the worker reconciler
   purges terminal runs older than that (cascading to activities/events/
   outbox), or run it on demand via the Settings page / `POST
@@ -114,6 +118,25 @@ behavior).
 Users change their own password under **Settings → Change password**
 (`POST /api/v1/auth/change-password`); other sessions are revoked on change.
 API-key-only principals cannot change passwords (they have none).
+
+## Deployment packaging
+
+- **Linux (systemd):** `sudo bash deploy/install.sh` installs to `/opt/latch`,
+  creates the `latch` user, runs migrations, and enables
+  `deploy/systemd/latch-api.service` + `latch-worker.service`. Edit
+  `/opt/latch/.env` (database URL, secrets, webhook/retention settings)
+  before starting.
+- **Windows:** run elevated
+  `powershell -ExecutionPolicy Bypass -File deploy\windows\install-service.ps1 -DatabaseUrl "..." -Port 8000`
+  to register startup tasks for the API and worker (syntax-checked; the
+  Linux installer is syntax-checked in CI via `bash -n`).
+- **Tenant quotas:** admins set per-tenant daily/active run caps under
+  **Settings → Usage limits** (or `PATCH /api/v1/tenants/me/quotas`);
+  exceeding a cap returns 429 `QUOTA_EXCEEDED` (idempotent replays exempt).
+- **Tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g.
+  `http://collector:4318/v1/traces`) to export API/worker spans via OTLP/HTTP.
+- **Prometheus alerts:** copy `ops/prometheus/alerts.yml` into your rules and
+  the scrape example from `ops/prometheus/prometheus-scrape.example.yml`.
 
 ## Monitoring
 

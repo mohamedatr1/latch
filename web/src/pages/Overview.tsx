@@ -39,6 +39,19 @@ export default function OverviewPage() {
       </p>
       {error ? <ErrorState error={error} onRetry={load} /> : null}
 
+      {usage.definitions === 0 && (
+        <div className="panel">
+          <h2>Getting started</h2>
+          <ol style={{ margin: "0 0 4px", paddingLeft: 20, lineHeight: 1.9 }}>
+            <li>
+              <Link to="/definitions">Create your first workflow</Link> — pick a template, it takes a minute.
+            </li>
+            <li>Start a run from the definitions list and watch it complete.</li>
+            <li>Check the <Link to="/workers">Workers</Link> page to confirm a worker is online.</li>
+          </ol>
+        </div>
+      )}
+
       <div className="grid-cards" role="list" aria-label="Tenant summary">
         <div className="stat-card" role="listitem">
           <span className="stat-icon"><IconUsers size={26} /></span>
