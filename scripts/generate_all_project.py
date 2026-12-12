@@ -1,4 +1,4 @@
-"""Generate a single-file snapshot of the whole project: all_project_loop.md.
+"""Generate a single-file snapshot of the whole project: all_project_latch.md.
 
 Walks the repository and concatenates every documentation and source file
 into one Markdown file (table of contents + fenced code blocks), so the
@@ -128,12 +128,12 @@ def collect(root: Path, output: Path, include_lockfiles: bool) -> tuple[list[Pat
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=None, help="repository root (default: parent of scripts/)")
-    parser.add_argument("--output", default=None, help="output file (default: <root>/all_project_loop.md)")
+    parser.add_argument("--output", default=None, help="output file (default: <root>/all_project_latch.md)")
     parser.add_argument("--include-lockfiles", action="store_true", help="include generated lockfiles")
     args = parser.parse_args()
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
-    output = Path(args.output).resolve() if args.output else root / "all_project_loop.md"
+    output = Path(args.output).resolve() if args.output else root / "all_project_latch.md"
 
     files, skipped_binary = collect(root, output, args.include_lockfiles)
 
