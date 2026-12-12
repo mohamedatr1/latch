@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useRole } from "../auth";
 import { EmptyState, ErrorState, fmtDate, Pager, Spinner, StatusBadge, usePolling } from "../components";
@@ -14,8 +14,9 @@ export default function RunsPage() {
   const [total, setTotal] = useState(0);
   const [limit] = useState(20);
   const [offset, setOffset] = useState(0);
+  const [searchParams] = useSearchParams();
   const [status, setStatus] = useState("");
-  const [workflowId, setWorkflowId] = useState("");
+  const [workflowId, setWorkflowId] = useState(() => searchParams.get("workflow") ?? "");
   const [error, setError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 

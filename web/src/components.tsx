@@ -1,7 +1,26 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { useAuth, useRole } from "./auth";
-import { ApiError } from "./api";
+import { useEffect, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useAuth } from "./auth";
+import { api, ApiError } from "./api";
+import {
+  IconAlert,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDashboard,
+  IconKey,
+  IconLayers,
+  IconLogo,
+  IconLogout,
+  IconMonitor,
+  IconMoon,
+  IconPlay,
+  IconPulse,
+  IconSearch,
+  IconSettings,
+  IconSun,
+  IconWorkflow,
+} from "./icons";
+import type { QueueHealth } from "./types";
 
 export function usePolling(fn: () => void, ms: number, enabled = true) {
   useEffect(() => {
@@ -78,16 +97,46 @@ export function Pager({
 }) {
   const page = Math.floor(offset / limit) + 1;
   const pages = Math.max(1, Math.ceil(total / limit));
+  const from = total === 0 ? 0 : offset + 1;
+  const to = Math.min(offset + limit, total);
+  const windowPages: number[] = [];
+  const start = Math.max(1, Math.min(page - 2, pages - 4));
+  for (let p = start; p <= Math.min(pages, start + 4); p++) windowPages.push(p);
   return (
     <div className="pager">
-      <button type="button" className="btn btn-secondary" disabled={offset <= 0} onClick={() => onChange(offset - limit)}>
-        Previous
-      </button>
-      <span className="muted">
-        Page {page} of {pages} · {total} total
+      <span className="pager-info">
+        Showing data {from} to {to} of {total.toLocaleString()} entries
       </span>
-      <button type="button" className="btn btn-secondary" disabled={offset + limit >= total} onClick={() => onChange(offset + limit)}>
-        Next
+      <button
+        type="button"
+        className="pager-btn"
+        aria-label="Previous page"
+        disabled={offset <= 0}
+        onClick={() => onChange(offset - limit)}
+      >
+        <IconChevronLeft size={15} />
+      </button>
+      {windowPages.map((p) => (
+        <button
+          key={p}
+          type="button"
+          className={`pager-btn${p === page ? " current" : ""}`}
+          aria-label={`Page ${p}`}
+          aria-current={p === page ? "page" : undefined}
+          onClick={() => onChange((p - 1) * limit)}
+        >
+          {p}
+        </button>
+      ))}
+      {pages > start + 4 && <span className="pager-ellipsis">…</span>}
+      <button
+        type="button"
+        className="pager-btn"
+        aria-label="Next page"
+        disabled={offset + limit >= total}
+        onClick={() => onChange(offset + limit)}
+      >
+        <IconChevronRight size={15} />
       </button>
     </div>
   );
@@ -131,21 +180,20 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-const NAV = [
-  { to: "/", label: "Overview", end: true },
-  { to: "/definitions", label: "Workflow definitions", end: false },
-  { to: "/runs", label: "Runs", end: false },
-  { to: "/workers", label: "Workers", end: false },
-  { to: "/queue", label: "Queues & retries", end: false },
-  { to: "/dead-letter", label: "Dead letter", end: false },
-  { to: "/credentials", label: "Credentials", end: false },
-  { to: "/health", label: "System health", end: false },
-  { to: "/settings", label: "Settings", end: false },
+const NAV: { to: string; label: string; end: boolean; Icon: ComponentType<{ size?: number }> }[] = [
+  { to: "/", label: "Overview", end: true, Icon: IconDashboard },
+  { to: "/definitions", label: "Workflow definitions", end: false, Icon: IconWorkflow },
+  { to: "/runs", label: "Runs", end: false, Icon: IconPlay },
+  { to: "/workers", label: "Workers", end: false, Icon: IconMonitor },
+  { to: "/queue", label: "Queues & retries", end: false, Icon: IconLayers },
+  { to: "/dead-letter", label: "Dead letter", end: false, Icon: IconAlert },
+  { to: "/credentials", label: "Credentials", end: false, Icon: IconKey },
+  { to: "/health", label: "System health", end: false, Icon: IconPulse },
+  { to: "/settings", label: "Settings", end: false, Icon: IconSettings },
 ];
 
 export function Layout() {
   const { me, logout } = useAuth();
-  const { isAdmin } = useRole();
   const navigate = useNavigate();
   const stored = (() => {
     try {
@@ -155,6 +203,8 @@ export function Layout() {
     }
   })();
   const [theme, setTheme] = useState<string>(stored === "dark" ? "dark" : "light");
+  const [queue, setQueue] = useState<QueueHealth | null>(null);
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -165,10 +215,29 @@ export function Layout() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      api.queueHealth().then((q) => { if (alive) setQueue(q); }).catch(() => undefined);
+    };
+    load();
+    const id = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+
   const onLogout = async () => {
     await logout();
     navigate("/login");
   };
+
+  const onSearch = (e: FormEvent) => {
+    e.preventDefault();
+    const q = search.trim();
+    navigate(q ? `/runs?workflow=${encodeURIComponent(q)}` : "/runs");
+  };
+
+  const greetingName = me?.tenant.name ?? me?.user.email?.split("@")[0] ?? "";
+  const initials = (me?.tenant.name ?? "L").split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
   return (
     <div className="shell">
@@ -177,44 +246,85 @@ export function Layout() {
       </a>
       <aside className="sidebar">
         <div className="brand">
+          <IconLogo size={27} />
           <span className="brand-name">Latch</span>
+          <span className="brand-version">v1.0</span>
         </div>
         <nav aria-label="Primary">
-          <div className="nav-label" aria-hidden="true">Workspace</div>
-          {NAV.map((item) => (
+          {NAV.map(({ to, label, end, Icon }) => (
             <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
+              key={to}
+              to={to}
+              end={end}
               className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}
             >
-              {item.label}
+              <span className="nav-icon"><Icon size={19} /></span>
+              <span>{label}</span>
+              <span className="nav-chevron"><IconChevronRight size={15} /></span>
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-footer">
-          <div className="tenant-chip">
-            <span className="muted small">{me?.tenant.name ?? ""}</span>
-            <strong>{me?.user.email ?? ""}</strong>
-            <span className="muted small">
-              {me?.user.role ?? ""}
-              {isAdmin ? "" : ""}
-            </span>
+
+        <div className="sidebar-card">
+          <div className="sidebar-card-title">Queue health</div>
+          <div className="sidebar-card-sub">
+            {queue
+              ? `${queue.ready} ready · ${queue.running} running · ${queue.dead_letter} dead-letter`
+              : "Loading live queue counts…"}
           </div>
+          <Link to="/queue" className="sidebar-card-btn">View queue</Link>
+        </div>
+
+        <div className="profile">
+          <span className="avatar" aria-hidden="true">{initials}</span>
+          <span>
+            <span className="profile-name">{me?.tenant.name ?? ""}</span>
+            <br />
+            <span className="profile-role">{me?.user.role ?? ""} · {me?.tenant.slug ?? ""}</span>
+          </span>
           <button
             type="button"
-            className="btn btn-secondary btn-block"
+            className="profile-signout"
+            onClick={() => void onLogout()}
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <IconLogout size={18} />
+          </button>
+        </div>
+        <div className="theme-row">
+          <button
+            type="button"
+            className="theme-btn"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
             aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
           >
-            {theme === "dark" ? "Light theme" : "Dark theme"}
-          </button>
-          <button type="button" className="btn btn-ghost btn-block" onClick={() => void onLogout()}>
-            Sign out
+            {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
+            {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
       </aside>
       <main id="main" className="main" tabIndex={-1}>
+        <div className="topbar">
+          <p className="greeting">Hello, {greetingName}</p>
+          <form className="topbar-search" onSubmit={onSearch} role="search">
+            <IconSearch size={16} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search workflows…"
+              aria-label="Search workflows"
+            />
+          </form>
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+          >
+            {theme === "dark" ? <IconSun size={17} /> : <IconMoon size={17} />}
+          </button>
+        </div>
         <Outlet />
       </main>
     </div>

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api";
 import { useAuth } from "../auth";
 import { Field } from "../components";
+import { IconLogo } from "../icons";
 
 export default function LoginPage() {
   const { login, bootstrap } = useAuth();
@@ -45,6 +46,7 @@ export default function LoginPage() {
     <div className="login-wrap">
       <div className="login-card">
         <div className="brand" style={{ padding: 0, marginBottom: 6 }}>
+          <IconLogo size={26} />
           <span className="brand-name">Latch</span>
         </div>
         <p className="muted" style={{ marginTop: 0 }}>
