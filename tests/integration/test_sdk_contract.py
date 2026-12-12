@@ -58,9 +58,7 @@ def live_api():
                 stderr=subprocess.DEVNULL,
             )
             # venv trampolines can leave the real uvicorn child behind; sweep the port.
-            out = subprocess.run(
-                ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True
-            ).stdout
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True).stdout
             for line in out.splitlines():
                 if f":{port}" in line and "LISTENING" in line:
                     pid = line.split()[-1]

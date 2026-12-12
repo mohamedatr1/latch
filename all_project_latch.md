@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 20:25 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 20:27 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -12801,9 +12801,7 @@ def live_api():
                 stderr=subprocess.DEVNULL,
             )
             # venv trampolines can leave the real uvicorn child behind; sweep the port.
-            out = subprocess.run(
-                ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True
-            ).stdout
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True).stdout
             for line in out.splitlines():
                 if f":{port}" in line and "LISTENING" in line:
                     pid = line.split()[-1]
