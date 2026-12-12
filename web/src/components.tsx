@@ -177,10 +177,10 @@ export function Layout() {
       </a>
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">L</span>
           <span className="brand-name">Latch</span>
         </div>
         <nav aria-label="Primary">
+          <div className="nav-label" aria-hidden="true">Workspace</div>
           {NAV.map((item) => (
             <NavLink
               key={item.to}
