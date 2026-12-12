@@ -159,6 +159,13 @@ export const IconSun = (p: { size?: number }) => (
   </Svg>
 );
 
+export const IconCheck = (p: { size?: number }) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="8.6" />
+    <path d="m8.3 12.4 2.5 2.5 5-5.2" />
+  </Svg>
+);
+
 export const IconClock = (p: { size?: number }) => (
   <Svg {...p}>
     <circle cx="12" cy="12" r="8.6" />

@@ -97,6 +97,12 @@ class Worker:
                         webhook_secret=self.settings.webhook_secret,
                         webhook_max_attempts=self.settings.webhook_max_attempts,
                         timeout_seconds=self.settings.webhook_timeout_seconds,
+                        smtp_host=self.settings.smtp_host,
+                        smtp_port=self.settings.smtp_port,
+                        smtp_username=self.settings.smtp_username,
+                        smtp_password=self.settings.smtp_password,
+                        smtp_from=self.settings.smtp_from,
+                        smtp_use_tls=self.settings.smtp_use_tls,
                     )
                     return {**result, "outbox_published": published}
 

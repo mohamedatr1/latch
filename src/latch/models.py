@@ -48,6 +48,7 @@ class Tenant(Base):
     # Per-tenant quotas (0 = unlimited). Enforced on run creation.
     max_runs_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     max_active_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _ts()
 
 
@@ -63,6 +64,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(500), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="viewer")  # admin|operator|viewer
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_platform_admin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     created_at: Mapped[datetime] = _ts()
 
 
@@ -230,6 +234,54 @@ class OutboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts()
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OidcState(Base):
+    __tablename__ = "oidc_states"
+
+    state: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _ts()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UserTotp(Base):
+    __tablename__ = "user_totps"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _ts()
+
+
+class MfaTicket(Base):
+    __tablename__ = "mfa_tickets"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _ts()
+
+
+class NotificationChannel(Base):
+    __tablename__ = "notification_channels"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # webhook|slack|email
+    target: Mapped[str] = mapped_column(String(500), nullable=False)  # URL or email address
+    secret: Mapped[str | None] = mapped_column(String(500))
+    events: Mapped[list] = mapped_column(JSON_TYPE, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = _ts()
 
 
 class Schedule(Base):

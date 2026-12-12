@@ -11,7 +11,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import random
+import smtplib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -34,6 +36,7 @@ from latch.domain import (
 from latch.models import (
     ActivityRun,
     ExecutionEvent,
+    NotificationChannel,
     OutboxEvent,
     Schedule,
     Worker,
@@ -43,6 +46,8 @@ from latch.models import (
 from latch.observability import redact
 
 TERMINAL_RUN = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
+
+logger = logging.getLogger("latch.engine")
 
 
 class LeaseLost(Exception):
@@ -893,6 +898,44 @@ def signal_activity(
     return act
 
 
+def signal_activity_by_pk(
+    session: Session,
+    activity_pk: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    payload: dict[str, Any],
+    actor: str,
+) -> ActivityRun | None:
+    """Deliver a signal to one specific parked activity (approval inbox)."""
+    act = session.get(ActivityRun, activity_pk)
+    if act is None or act.tenant_id != tenant_id or act.status != "WAITING_SIGNAL":
+        return None
+    run = session.get(WorkflowRun, act.run_id)
+    if run is None:
+        return None
+    now = db_now(session)
+    merged = dict(act.input or {})
+    merged["_signal"] = payload
+    act.input = merged
+    act.status = "READY"
+    act.signal_deadline_at = None
+    act.next_attempt_at = now
+    add_event(
+        session,
+        tenant_id=act.tenant_id,
+        run_id=run.id,
+        activity_id=act.activity_id,
+        event_type="activity.signal_received",
+        from_status="WAITING_SIGNAL",
+        to_status="READY",
+        actor=actor,
+        payload={"signal": merged.get("signal"), "payload": payload},
+    )
+    recompute_run(session, run, actor=actor)
+    session.flush()
+    return act
+
+
 def process_schedules(session: Session) -> int:
     """Fire due schedules. Each firing is an idempotent run creation keyed
     by (schedule, scheduled slot), so reconciler races cannot duplicate."""
@@ -1169,6 +1212,84 @@ def _sign_webhook(secret: str | None, body: bytes) -> str | None:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+def _deliver_notifications(
+    session: Session,
+    row: OutboxEvent,
+    envelope: dict[str, Any],
+    body: bytes,
+    *,
+    smtp_host: str | None,
+    smtp_port: int,
+    smtp_username: str | None,
+    smtp_password: str | None,
+    smtp_from: str,
+    smtp_use_tls: bool,
+    timeout_seconds: float,
+) -> int:
+    """Deliver one outbox event to the tenant's notification channels.
+
+    Returns the number of successful deliveries. Failures are logged and
+    never affect the outbox row itself (channels are best-effort mirrors;
+    the configured global webhook / DB record remains authoritative)."""
+    channels = list(
+        session.execute(
+            select(NotificationChannel).where(
+                NotificationChannel.tenant_id == row.tenant_id,
+                NotificationChannel.enabled.is_(True),
+            )
+        ).scalars()
+    )
+    delivered = 0
+    for channel in channels:
+        events = channel.events or []
+        if events and row.event_type not in events and "*" not in events:
+            continue
+        try:
+            if channel.kind == "webhook":
+                headers = {"Content-Type": "application/json", "X-Latch-Event": row.event_type}
+                sig = _sign_webhook(channel.secret, body)
+                if sig:
+                    headers["X-Latch-Signature"] = sig
+                resp = httpx.post(channel.target, content=body, headers=headers, timeout=timeout_seconds)
+                if not (200 <= resp.status_code < 300):
+                    raise RuntimeError(f"webhook HTTP {resp.status_code}")
+            elif channel.kind == "slack":
+                text = (
+                    f"Latch {row.event_type} — {row.aggregate_type} {row.aggregate_id} "
+                    f"(tenant {row.tenant_id})"
+                )
+                resp = httpx.post(channel.target, json={"text": text}, timeout=timeout_seconds)
+                if not (200 <= resp.status_code < 300):
+                    raise RuntimeError(f"slack HTTP {resp.status_code}")
+            elif channel.kind == "email":
+                if not smtp_host:
+                    logger.warning("notification channel %s: SMTP not configured, skipped", channel.id)
+                    continue
+                message = (
+                    f"Subject: [Latch] {row.event_type} — {row.aggregate_id}\r\n"
+                    f"From: {smtp_from}\r\nTo: {channel.target}\r\n\r\n"
+                    + json.dumps(envelope, indent=2, sort_keys=True, default=str)
+                )
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=timeout_seconds) as smtp:
+                    if smtp_use_tls:
+                        smtp.starttls()
+                    if smtp_username:
+                        smtp.login(smtp_username, smtp_password or "")
+                    smtp.sendmail(smtp_from, [channel.target], message)
+            else:
+                logger.warning("notification channel %s: unknown kind %r", channel.id, channel.kind)
+                continue
+            delivered += 1
+        except Exception as exc:
+            logger.warning(
+                "notification delivery failed channel=%s kind=%s error=%s",
+                channel.id,
+                channel.kind,
+                exc,
+            )
+    return delivered
+
+
 def publish_outbox(
     session: Session,
     *,
@@ -1177,6 +1298,12 @@ def publish_outbox(
     webhook_secret: str | None = None,
     webhook_max_attempts: int = 5,
     timeout_seconds: float = 5.0,
+    smtp_host: str | None = None,
+    smtp_port: int = 587,
+    smtp_username: str | None = None,
+    smtp_password: str | None = None,
+    smtp_from: str = "latch@localhost",
+    smtp_use_tls: bool = True,
 ) -> int:
     """Deliver due outbox rows.
 
@@ -1205,16 +1332,26 @@ def publish_outbox(
         ).scalars()
     )
     delivered = 0
+
+    def _notify(row_: OutboxEvent, envelope_: dict[str, Any], body_: bytes) -> None:
+        _deliver_notifications(
+            session,
+            row_,
+            envelope_,
+            body_,
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_username=smtp_username,
+            smtp_password=smtp_password,
+            smtp_from=smtp_from,
+            smtp_use_tls=smtp_use_tls,
+            timeout_seconds=timeout_seconds,
+        )
+
     client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
     try:
         for row in rows:
             row.attempts = int(row.attempts or 0) + 1
-            if client is None:
-                row.status = "PUBLISHED"
-                row.published_at = now
-                row.last_error = None
-                delivered += 1
-                continue
             envelope = {
                 "event": row.event_type,
                 "aggregate_type": row.aggregate_type,
@@ -1224,6 +1361,14 @@ def publish_outbox(
                 "created_at": row.created_at.isoformat() if row.created_at else None,
             }
             body = json.dumps(envelope, sort_keys=True, default=str).encode()
+
+            if client is None:
+                row.status = "PUBLISHED"
+                row.published_at = now
+                row.last_error = None
+                delivered += 1
+                _notify(row, envelope, body)
+                continue
             headers = {
                 "Content-Type": "application/json",
                 "X-Latch-Event": row.event_type,
@@ -1240,6 +1385,7 @@ def publish_outbox(
                     row.published_at = now
                     row.last_error = None
                     delivered += 1
+                    _notify(row, envelope, body)
                     continue
                 last_error = f"webhook returned HTTP {resp.status_code}"
             except Exception as exc:  # network error: retryable until attempts exhausted

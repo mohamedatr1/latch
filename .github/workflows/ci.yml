@@ -73,3 +73,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: TypeScript SDK build
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npm run build

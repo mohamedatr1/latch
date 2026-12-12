@@ -34,11 +34,18 @@
   This caught two real UI bugs (template JSON shape; run-detail
   initial-load deadlock) that unit/API tests could not see.
 - **Feature tests**: cron parser (steps/ranges/lists/DOM-DOW OR-rule/leap
-  day), signal park→resume (engine + API), schedule firing exactly once,
-  retention purge, webhook delivery against a real local HTTP server
-  (200 → PUBLISHED with valid HMAC; 500 → retry → FAILED), change-password
-  flow incl. old-password rejection, DB-backed rate limiting (429 after
-  limit), Prometheus `/metrics` exposition.
+  day), signal park→resume + timeout continue/fail (engine + API), schedule
+  firing exactly once, retention purge, webhook delivery against a real
+  local HTTP server (200 → PUBLISHED with valid HMAC; 500 → retry → FAILED),
+  change-password flow incl. old-password rejection, DB-backed rate
+  limiting (429 after limit), Prometheus `/metrics` exposition, per-tenant
+  quotas (429 + idempotent-replay exemption), definition rollback,
+  TOTP MFA (RFC 6238 vectors + full enroll→login→verify flow), OIDC
+  authorization-code flow against a stub IdP (auto-provisioning), platform
+  tenant lifecycle (create/suspend/resume/quotas), notification channels
+  (webhook HMAC, Slack payload, SMTP via monkeypatched transport),
+  provider clients (Stripe-shaped charges with Idempotency-Key, warehouse,
+  carrier) against `httpx.MockTransport`.
 
 ## Running
 

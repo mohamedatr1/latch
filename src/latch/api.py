@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import secrets
 import time
 import uuid
 from collections import defaultdict, deque
@@ -13,7 +14,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -40,10 +41,14 @@ from latch.models import (
     ActivityRun,
     ApiKey,
     ExecutionEvent,
+    MfaTicket,
+    NotificationChannel,
+    OidcState,
     OutboxEvent,
     Schedule,
     Tenant,
     User,
+    UserTotp,
     Worker,
     WorkflowDefinition,
     WorkflowRun,
@@ -67,6 +72,8 @@ from latch.security import (
     new_session_token,
     verify_password,
 )
+from latch.totp import decrypt_secret, encrypt_secret, generate_secret, otpauth_uri
+from latch.totp import verify as totp_verify
 
 logger = get_logger("api")
 ROLES = ("admin", "operator", "viewer")
@@ -105,6 +112,7 @@ def user_out(u: User) -> dict:
         "email": u.email,
         "role": u.role,
         "is_active": u.is_active,
+        "is_platform_admin": bool(getattr(u, "is_platform_admin", False)),
         "created_at": _iso(u.created_at),
     }
 
@@ -367,6 +375,42 @@ class RollbackIn(BaseModel):
     version: int = Field(ge=1)
 
 
+class MfaCodeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=16)
+
+
+class MfaVerifyIn(BaseModel):
+    ticket: str = Field(min_length=1, max_length=256)
+    code: str = Field(min_length=1, max_length=16)
+
+
+class MfaDisableIn(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class PlatformTenantIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    admin_email: str = Field(min_length=3, max_length=320)
+    admin_password: str = Field(min_length=8, max_length=256)
+
+
+class PlatformPatchIn(BaseModel):
+    suspended: bool
+
+
+class NotificationIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(pattern=r"^(webhook|slack|email)$")
+    target: str = Field(min_length=3, max_length=500)
+    secret: str | None = Field(default=None, max_length=500)
+    events: list[str] = []
+
+
+class SignalDeliverIn(BaseModel):
+    payload: dict[str, Any] = {}
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -530,6 +574,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tenant = db.get(Tenant, key.tenant_id)
             if tenant is None:
                 raise _err(401, "UNAUTHENTICATED", "tenant not found")
+            if tenant.suspended_at is not None:
+                raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
             key.last_used_at = datetime.now(UTC)
             db.flush()
             return Principal(
@@ -546,6 +592,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tenant = db.get(Tenant, session_row.tenant_id)
         if user is None or tenant is None or not user.is_active:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
+        if tenant.suspended_at is not None:
+            raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
         return Principal(
             tenant_id=user.tenant_id,
             tenant_slug=tenant.slug,
@@ -553,7 +601,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id=user.id,
             user_email=user.email,
             session_id=session_row.id,
+            is_platform_admin=bool(getattr(user, "is_platform_admin", False)),
         )
+
+    def require_platform(p: Principal = Depends(principal)) -> Principal:
+        if not p.is_platform_admin:
+            raise _err(403, "FORBIDDEN", "platform admin role required")
+        return p
 
     def require_operator(p: Principal = Depends(principal)) -> Principal:
         if not p.can_operate:
@@ -629,6 +683,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             email=body.admin_email,
             password_hash=hash_password(body.password),
             role="admin",
+            is_platform_admin=True,  # first admin administers the platform
         )
         db.add(user)
         db.flush()
@@ -651,6 +706,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
             raise _err(401, "UNAUTHENTICATED", "invalid credentials")
         assert tenant is not None and user is not None
+        if tenant.suspended_at is not None:
+            raise _err(403, "TENANT_SUSPENDED", "this tenant is suspended; contact your administrator")
+        totp_row = db.get(UserTotp, user.id)
+        if totp_row is not None and totp_row.enabled:
+            ticket = secrets.token_urlsafe(32)
+            db.add(
+                MfaTicket(
+                    token_hash=hash_secret(ticket),
+                    user_id=user.id,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
+                )
+            )
+            db.flush()
+            return {"mfa_required": True, "mfa_ticket": ticket}
         token = _new_session(db, tenant.id, user.id)
         return {
             "tenant": tenant_out(tenant),
@@ -694,6 +763,202 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row.revoked_at = datetime.now(UTC)
         db.flush()
         return {"ok": True}
+
+    # -- MFA (TOTP) ---------------------------------------------------------
+    def _require_mfa_configured() -> None:
+        from latch.totp import encryption_key
+
+        if encryption_key() is None:
+            raise _err(503, "MFA_NOT_CONFIGURED", "set LATCH_TOTP_ENCRYPTION_KEY to enable MFA")
+
+    @app.post("/api/v1/auth/mfa/setup")
+    def mfa_setup(p: Principal = Depends(principal), db: Session = Depends(get_db)):
+        """Start MFA enrollment: returns the shared secret + otpauth URI.
+        MFA becomes active only after /mfa/confirm succeeds."""
+        if p.user_id is None:
+            raise _err(403, "FORBIDDEN", "MFA requires a user session")
+        _require_mfa_configured()
+        secret = generate_secret()
+        row = db.get(UserTotp, p.user_id)
+        if row is None:
+            row = UserTotp(user_id=p.user_id, secret_encrypted=encrypt_secret(secret), enabled=False)
+            db.add(row)
+        else:
+            row.secret_encrypted = encrypt_secret(secret)
+            row.enabled = False
+            row.confirmed_at = None
+        db.flush()
+        return {
+            "secret": secret,
+            "otpauth_uri": otpauth_uri(secret, p.user_email or str(p.user_id)),
+        }
+
+    @app.post("/api/v1/auth/mfa/confirm")
+    def mfa_confirm(body: MfaCodeIn, p: Principal = Depends(principal), db: Session = Depends(get_db)):
+        if p.user_id is None:
+            raise _err(403, "FORBIDDEN", "MFA requires a user session")
+        _require_mfa_configured()
+        row = db.get(UserTotp, p.user_id)
+        if row is None:
+            raise _err(409, "MFA_NOT_SETUP", "call /auth/mfa/setup first")
+        if not totp_verify(decrypt_secret(row.secret_encrypted), body.code):
+            raise _err(401, "UNAUTHENTICATED", "invalid verification code")
+        row.enabled = True
+        row.confirmed_at = datetime.now(UTC)
+        db.flush()
+        return {"ok": True, "enabled": True}
+
+    @app.post("/api/v1/auth/mfa/disable")
+    def mfa_disable(body: MfaDisableIn, p: Principal = Depends(principal), db: Session = Depends(get_db)):
+        if p.user_id is None:
+            raise _err(403, "FORBIDDEN", "MFA requires a user session")
+        user = db.get(User, p.user_id)
+        if user is None or not verify_password(body.password, user.password_hash):
+            raise _err(401, "UNAUTHENTICATED", "password is incorrect")
+        row = db.get(UserTotp, p.user_id)
+        if row is not None:
+            db.delete(row)
+            db.flush()
+        return {"ok": True, "enabled": False}
+
+    @app.post("/api/v1/auth/mfa/verify")
+    def mfa_verify(body: MfaVerifyIn, db: Session = Depends(get_db)):
+        """Second factor: exchange a login ticket + TOTP code for a session."""
+        ticket_row = db.get(MfaTicket, hash_secret(body.ticket))
+        if ticket_row is None or ticket_row.expires_at <= datetime.now(UTC):
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired MFA ticket")
+        totp_row = db.get(UserTotp, ticket_row.user_id)
+        if totp_row is None or not totp_row.enabled:
+            raise _err(401, "UNAUTHENTICATED", "MFA is not enabled for this user")
+        from latch.totp import encryption_key
+
+        if encryption_key() is None:
+            raise _err(503, "MFA_NOT_CONFIGURED", "set LATCH_TOTP_ENCRYPTION_KEY to enable MFA")
+        if not totp_verify(decrypt_secret(totp_row.secret_encrypted), body.code):
+            raise _err(401, "UNAUTHENTICATED", "invalid verification code")
+        db.delete(ticket_row)
+        user = db.get(User, ticket_row.user_id)
+        tenant = db.get(Tenant, user.tenant_id) if user else None
+        if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
+            raise _err(401, "UNAUTHENTICATED", "account unavailable")
+        db.flush()
+        token = _new_session(db, tenant.id, user.id)
+        return {
+            "tenant": tenant_out(tenant),
+            "user": user_out(user),
+            "access_token": token,
+            "token_type": "bearer",
+        }
+
+    # -- OIDC SSO -------------------------------------------------------------
+    _oidc_discovery_cache: dict[str, Any] = {}
+
+    def _oidc_configured() -> bool:
+        return bool(settings.oidc_issuer_url and settings.oidc_client_id and settings.oidc_redirect_uri)
+
+    def _oidc_discovery() -> dict[str, Any]:
+        issuer = (settings.oidc_issuer_url or "").rstrip("/")
+        if issuer not in _oidc_discovery_cache:
+            import httpx as _httpx
+
+            resp = _httpx.get(f"{issuer}/.well-known/openid-configuration", timeout=10)
+            resp.raise_for_status()
+            _oidc_discovery_cache[issuer] = resp.json()
+        return _oidc_discovery_cache[issuer]
+
+    @app.get("/api/v1/auth/oidc/configured")
+    def oidc_configured():
+        return {"enabled": _oidc_configured()}
+
+    @app.get("/api/v1/auth/oidc/login")
+    def oidc_login(tenant_slug: str = Query(...)):
+        if not _oidc_configured():
+            raise _err(503, "OIDC_NOT_CONFIGURED", "SSO is not configured on this deployment")
+        discovery = _oidc_discovery()
+        state = secrets.token_urlsafe(24)
+        # get_db-style manual session: this handler has no db dependency by design.
+        session = get_session_factory()()
+        try:
+            session.add(
+                OidcState(
+                    state=state,
+                    tenant_slug=tenant_slug,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=10),
+                )
+            )
+            session.commit()
+        finally:
+            session.close()
+        from urllib.parse import urlencode
+
+        params = urlencode(
+            {
+                "response_type": "code",
+                "client_id": settings.oidc_client_id,
+                "redirect_uri": settings.oidc_redirect_uri,
+                "scope": "openid email profile",
+                "state": state,
+            }
+        )
+        return RedirectResponse(f"{discovery['authorization_endpoint']}?{params}", status_code=302)
+
+    @app.get("/api/v1/auth/oidc/callback")
+    def oidc_callback(code: str = Query(...), state: str = Query(...), db: Session = Depends(get_db)):
+        if not _oidc_configured():
+            raise _err(503, "OIDC_NOT_CONFIGURED", "SSO is not configured on this deployment")
+        state_row = db.get(OidcState, state)
+        if state_row is None or state_row.expires_at <= datetime.now(UTC):
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired SSO state")
+        tenant_slug = state_row.tenant_slug
+        db.delete(state_row)
+        db.flush()
+        import httpx as _httpx
+
+        discovery = _oidc_discovery()
+        token_resp = _httpx.post(
+            discovery["token_endpoint"],
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": settings.oidc_redirect_uri,
+                "client_id": settings.oidc_client_id,
+                "client_secret": settings.oidc_client_secret or "",
+            },
+            timeout=15,
+        )
+        token_resp.raise_for_status()
+        access_token = token_resp.json()["access_token"]
+        userinfo_resp = _httpx.get(
+            discovery["userinfo_endpoint"],
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=15,
+        )
+        userinfo_resp.raise_for_status()
+        email = userinfo_resp.json().get("email")
+        if not email:
+            raise _err(401, "UNAUTHENTICATED", "identity provider returned no email")
+        tenant = db.execute(select(Tenant).where(Tenant.slug == tenant_slug)).scalar_one_or_none()
+        if tenant is None or tenant.suspended_at is not None:
+            raise _err(401, "UNAUTHENTICATED", "tenant not found or suspended")
+        user = db.execute(
+            select(User).where(User.tenant_id == tenant.id, User.email == email)
+        ).scalar_one_or_none()
+        if user is None:
+            if not settings.oidc_auto_provision:
+                raise _err(403, "FORBIDDEN", "no local user for this identity; ask an admin to create one")
+            user = User(
+                tenant_id=tenant.id,
+                email=email,
+                password_hash=hash_password(secrets.token_urlsafe(32)),
+                role="viewer",
+            )
+            db.add(user)
+            db.flush()
+        if not user.is_active:
+            raise _err(401, "UNAUTHENTICATED", "account unavailable")
+        token = _new_session(db, tenant.id, user.id)
+        db.flush()
+        return RedirectResponse(f"{settings.frontend_url}/auth/callback?token={token}", status_code=302)
 
     @app.get("/api/v1/me")
     def me(p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -1265,6 +1530,195 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "max_runs_per_day": int(tenant.max_runs_per_day or 0),
             "max_active_runs": int(tenant.max_active_runs or 0),
         }
+
+    # -- platform admin (cross-tenant) ------------------------------------------
+    def _platform_tenant_out(db: Session, t: Tenant) -> dict:
+        users = db.execute(select(func.count()).select_from(User).where(User.tenant_id == t.id)).scalar_one()
+        runs = db.execute(
+            select(func.count()).select_from(WorkflowRun).where(WorkflowRun.tenant_id == t.id)
+        ).scalar_one()
+        return {
+            **tenant_out(t),
+            "suspended": t.suspended_at is not None,
+            "suspended_at": _iso(t.suspended_at),
+            "max_runs_per_day": int(t.max_runs_per_day or 0),
+            "max_active_runs": int(t.max_active_runs or 0),
+            "user_count": int(users),
+            "run_count": int(runs),
+        }
+
+    @app.get("/api/v1/platform/tenants")
+    def platform_list_tenants(p: Principal = Depends(require_platform), db: Session = Depends(get_db)):
+        rows = list(db.execute(select(Tenant).order_by(Tenant.created_at)).scalars())
+        return paginate([_platform_tenant_out(db, t) for t in rows], len(rows), len(rows) or 1, 0)
+
+    @app.post("/api/v1/platform/tenants", status_code=201)
+    def platform_create_tenant(
+        body: PlatformTenantIn, p: Principal = Depends(require_platform), db: Session = Depends(get_db)
+    ):
+        if "@" not in body.admin_email:
+            raise _err(422, "VALIDATION_ERROR", "admin_email must be an email address")
+        dup = db.execute(select(Tenant).where(Tenant.slug == body.slug)).first()
+        if dup:
+            raise _err(409, "CONFLICT", "tenant slug already exists")
+        tenant = Tenant(name=body.name, slug=body.slug)
+        db.add(tenant)
+        db.flush()
+        db.add(
+            User(
+                tenant_id=tenant.id,
+                email=body.admin_email,
+                password_hash=hash_password(body.admin_password),
+                role="admin",
+            )
+        )
+        db.flush()
+        return _platform_tenant_out(db, tenant)
+
+    @app.patch("/api/v1/platform/tenants/{tenant_id}")
+    def platform_patch_tenant(
+        tenant_id: str,
+        body: PlatformPatchIn,
+        p: Principal = Depends(require_platform),
+        db: Session = Depends(get_db),
+    ):
+        try:
+            tid = uuid.UUID(tenant_id)
+        except ValueError:
+            raise _err(404, "NOT_FOUND", "tenant not found") from None
+        tenant = db.get(Tenant, tid)
+        if tenant is None:
+            raise _err(404, "NOT_FOUND", "tenant not found")
+        tenant.suspended_at = datetime.now(UTC) if body.suspended else None
+        db.flush()
+        return _platform_tenant_out(db, tenant)
+
+    @app.patch("/api/v1/platform/tenants/{tenant_id}/quotas")
+    def platform_patch_quotas(
+        tenant_id: str,
+        body: QuotasIn,
+        p: Principal = Depends(require_platform),
+        db: Session = Depends(get_db),
+    ):
+        try:
+            tid = uuid.UUID(tenant_id)
+        except ValueError:
+            raise _err(404, "NOT_FOUND", "tenant not found") from None
+        tenant = db.get(Tenant, tid)
+        if tenant is None:
+            raise _err(404, "NOT_FOUND", "tenant not found")
+        if body.max_runs_per_day is not None:
+            tenant.max_runs_per_day = body.max_runs_per_day
+        if body.max_active_runs is not None:
+            tenant.max_active_runs = body.max_active_runs
+        db.flush()
+        return _platform_tenant_out(db, tenant)
+
+    # -- notifications ------------------------------------------------------------
+    def _notification_out(c: NotificationChannel) -> dict:
+        return {
+            "id": str(c.id),
+            "tenant_id": str(c.tenant_id),
+            "name": c.name,
+            "kind": c.kind,
+            "target": c.target,
+            "events": c.events or [],
+            "enabled": c.enabled,
+            "has_secret": bool(c.secret),
+            "created_at": _iso(c.created_at),
+        }
+
+    @app.post("/api/v1/notifications", status_code=201)
+    def create_notification(
+        body: NotificationIn, p: Principal = Depends(require_admin), db: Session = Depends(get_db)
+    ):
+        if body.kind == "email" and not settings.smtp_host:
+            raise _err(
+                422, "VALIDATION_ERROR", "email notifications require LATCH_SMTP_HOST to be configured"
+            )
+        row = NotificationChannel(
+            tenant_id=p.tenant_id,
+            name=body.name,
+            kind=body.kind,
+            target=body.target,
+            secret=body.secret,
+            events=body.events or [],
+        )
+        db.add(row)
+        db.flush()
+        return _notification_out(row)
+
+    @app.get("/api/v1/notifications")
+    def list_notifications(
+        p: Principal = Depends(require_admin),
+        db: Session = Depends(get_db),
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+    ):
+        stmt = select(NotificationChannel).where(NotificationChannel.tenant_id == p.tenant_id)
+        total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+        rows = list(
+            db.execute(stmt.order_by(NotificationChannel.created_at).limit(limit).offset(offset)).scalars()
+        )
+        return paginate([_notification_out(c) for c in rows], total, limit, offset)
+
+    @app.delete("/api/v1/notifications/{channel_id}", status_code=204)
+    def delete_notification(
+        channel_id: str, p: Principal = Depends(require_admin), db: Session = Depends(get_db)
+    ):
+        try:
+            cid = uuid.UUID(channel_id)
+        except ValueError:
+            raise _err(404, "NOT_FOUND", "notification channel not found") from None
+        row = db.get(NotificationChannel, cid)
+        if row is None or row.tenant_id != p.tenant_id:
+            raise _err(404, "NOT_FOUND", "notification channel not found")
+        db.delete(row)
+        db.flush()
+        return JSONResponse(status_code=204, content=None)
+
+    # -- approvals inbox ------------------------------------------------------------
+    @app.get("/api/v1/signals/pending")
+    def pending_signals(
+        p: Principal = Depends(require_operator),
+        db: Session = Depends(get_db),
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+    ):
+        stmt = select(ActivityRun).where(
+            ActivityRun.tenant_id == p.tenant_id, ActivityRun.status == "WAITING_SIGNAL"
+        )
+        total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+        rows = list(db.execute(stmt.order_by(ActivityRun.updated_at).limit(limit).offset(offset)).scalars())
+        items = []
+        for a in rows:
+            item = activity_out(a)
+            item["run_id"] = str(a.run_id)
+            run = db.get(WorkflowRun, a.run_id)
+            item["workflow_id"] = run.workflow_id if run else None
+            item["signal"] = (a.input or {}).get("signal")
+            item["signal_deadline_at"] = _iso(a.signal_deadline_at)
+            items.append(item)
+        return paginate(items, total, limit, offset)
+
+    @app.post("/api/v1/signals/activities/{activity_pk}/deliver")
+    def deliver_signal_by_activity(
+        activity_pk: str,
+        body: SignalDeliverIn,
+        p: Principal = Depends(require_operator),
+        db: Session = Depends(get_db),
+    ):
+        try:
+            apk = uuid.UUID(activity_pk)
+        except ValueError:
+            raise _err(404, "NOT_FOUND", "waiting activity not found") from None
+        act = engine.signal_activity_by_pk(
+            db, apk, tenant_id=p.tenant_id, payload=body.payload, actor=p.actor
+        )
+        if act is None:
+            raise _err(404, "NOT_FOUND", "waiting activity not found")
+        run = db.get(WorkflowRun, act.run_id)
+        return run_out(run, _activities_for(db, run.id)) if run else {}
 
     @app.get("/api/v1/outbox")
     def list_outbox(

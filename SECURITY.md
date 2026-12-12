@@ -13,6 +13,21 @@
   exists (`BOOTSTRAP_CLOSED` afterwards). Provision the first admin, then
   consider issuing scoped API keys for automation.
 
+## MFA and SSO
+
+- **TOTP MFA** is opt-in per user (Settings). Secrets are Fernet-encrypted
+  at rest with `LATCH_TOTP_ENCRYPTION_KEY`; enrollment refuses to run
+  without a configured key. Password login for MFA users returns a
+  short-lived ticket; a session is issued only after a valid code.
+  Changing/disabling MFA requires the account password.
+- **OIDC SSO** (when configured) uses the authorization-code flow with a
+  single-use, expiring state row per tenant slug. Identity is matched to a
+  local user by email; auto-provisioning (off by default) creates
+  least-privilege **viewer** users only.
+- **Platform admins** (`is_platform_admin`, granted to the first bootstrap
+  admin) administer all tenants (create/suspend/quotas). Suspended tenants
+  are rejected at authentication for both sessions and API keys.
+
 ## Authorization
 
 Roles per tenant: `admin` (users + API keys + operations), `operator`

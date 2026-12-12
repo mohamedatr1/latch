@@ -47,10 +47,33 @@ sys.path.insert(0, str(ROOT / "src"))
 if "--worker" in sys.argv:
     import asyncio
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from integrations import CarrierClient, StripePaymentClient, WarehouseClient
+
     from latch.domain import PermanentError, TransientError
     from latch.worker import build_default_worker
 
     _payment_ledger: dict[str, dict] = {}  # stands in for the gateway's idempotency store
+
+    # Real provider clients when configured via env; otherwise simulated.
+    _stripe = (
+        StripePaymentClient(
+            os.environ.get("STRIPE_API_URL", "https://api.stripe.com"),
+            os.environ["STRIPE_SECRET_KEY"],
+        )
+        if os.environ.get("STRIPE_SECRET_KEY")
+        else None
+    )
+    _warehouse = (
+        WarehouseClient(os.environ["WAREHOUSE_API_URL"], os.environ["WAREHOUSE_API_KEY"])
+        if os.environ.get("WAREHOUSE_API_URL") and os.environ.get("WAREHOUSE_API_KEY")
+        else None
+    )
+    _carrier = (
+        CarrierClient(os.environ["CARRIER_API_URL"], os.environ["CARRIER_API_KEY"])
+        if os.environ.get("CARRIER_API_URL") and os.environ.get("CARRIER_API_KEY")
+        else None
+    )
 
     async def validate_order(input_data, ctx):
         order = input_data.get("_run_input", {})
@@ -68,6 +91,11 @@ if "--worker" in sys.argv:
     async def reserve_inventory(input_data, ctx):
         validated = input_data.get("_dependencies", {}).get("validate_order", {})
         items = input_data.get("_run_input", {}).get("items", [])
+        if _warehouse is not None:
+            for item in items:
+                if not await _warehouse.check_stock(item.get("sku", "")):
+                    raise PermanentError(f"sku {item.get('sku')} is out of stock")
+            return await _warehouse.reserve(order_id=validated.get("order_id"), items=items)
         for item in items:  # simulated warehouse stock check
             if item.get("sku") == "OUT-OF-STOCK":
                 raise PermanentError(f"sku {item['sku']} is out of stock")
@@ -81,6 +109,13 @@ if "--worker" in sys.argv:
         # Idempotency: the gateway keys charges on our key, so a redelivery
         # after a crash returns the original charge instead of double-charging.
         key = f"{ctx.run_id}:charge_payment"
+        if _stripe is not None:
+            return await _stripe.charge(
+                amount_cents=int(input_data.get("amount_cents", 0)),
+                currency="USD",
+                idempotency_key=key,
+                description=f"Acme Store order {input_data.get('_run_input', {}).get('order_id')}",
+            )
         if key in _payment_ledger:
             return _payment_ledger[key]
         if ctx.attempt == 1:
@@ -98,6 +133,11 @@ if "--worker" in sys.argv:
         return {"parcel_id": f"PARCEL-{ctx.run_id.hex[:8]}", "weight_kg": 1.8}
 
     async def schedule_shipment(input_data, ctx):
+        if _carrier is not None:
+            deps = input_data.get("_dependencies", {})
+            parcel_id = deps.get("pack_order", {}).get("parcel_id")
+            order_id = input_data.get("_run_input", {}).get("order_id")
+            return await _carrier.create_shipment(order_id=order_id, parcel_id=parcel_id)
         await asyncio.sleep(0.2)  # simulated carrier API latency
         return {"tracking_code": f"TRK-{ctx.run_id.hex[:10]}", "carrier": "DHL"}
 

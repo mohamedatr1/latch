@@ -166,4 +166,32 @@ export const api = {
   },
   settings: () => request<Record<string, unknown>>("GET", "/api/v1/settings"),
   metrics: () => request<Record<string, unknown>>("GET", "/api/v1/metrics"),
+
+  oidcConfigured: () => request<{ enabled: boolean }>("GET", "/api/v1/auth/oidc/configured"),
+  oidcLoginUrl: (tenantSlug: string) =>
+    `${BASE}/api/v1/auth/oidc/login?tenant_slug=${encodeURIComponent(tenantSlug)}`,
+  mfaSetup: () => request<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/auth/mfa/setup"),
+  mfaConfirm: (code: string) => request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/confirm", { code }),
+  mfaDisable: (password: string) => request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password }),
+  mfaVerify: (ticket: string, code: string) =>
+    request<AuthResponse>("POST", "/api/v1/auth/mfa/verify", { ticket, code }),
+
+  pendingSignals: (limit = 50, offset = 0) =>
+    request<Paged<import("./types").Activity>>("GET", `/api/v1/signals/pending?limit=${limit}&offset=${offset}`),
+  deliverSignal: (activityPk: string, payload: Record<string, unknown>) =>
+    request<Run>("POST", `/api/v1/signals/activities/${activityPk}/deliver`, { payload }),
+
+  listPlatformTenants: () => request<Paged<import("./types").TenantSummary>>("GET", "/api/v1/platform/tenants"),
+  createPlatformTenant: (b: { name: string; slug: string; admin_email: string; admin_password: string }) =>
+    request<import("./types").TenantSummary>("POST", "/api/v1/platform/tenants", b),
+  setTenantSuspended: (id: string, suspended: boolean) =>
+    request<import("./types").TenantSummary>("PATCH", `/api/v1/platform/tenants/${id}`, { suspended }),
+  setPlatformQuotas: (id: string, b: { max_runs_per_day?: number; max_active_runs?: number }) =>
+    request<import("./types").TenantSummary>("PATCH", `/api/v1/platform/tenants/${id}/quotas`, b),
+
+  listNotifications: (limit = 50, offset = 0) =>
+    request<Paged<import("./types").NotificationChannel>>("GET", `/api/v1/notifications?limit=${limit}&offset=${offset}`),
+  createNotification: (b: { name: string; kind: string; target: string; secret?: string; events: string[] }) =>
+    request<import("./types").NotificationChannel>("POST", "/api/v1/notifications", b),
+  deleteNotification: (id: string) => request<void>("DELETE", `/api/v1/notifications/${id}`),
 };

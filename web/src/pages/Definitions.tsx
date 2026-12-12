@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useRole } from "../auth";
@@ -17,7 +17,7 @@ import {
 import type { Definition } from "../types";
 
 /* ------------------------------------------------------------------ */
-/* Visual workflow builder                                            */
+/* Visual canvas builder                                              */
 /* ------------------------------------------------------------------ */
 
 interface Row {
@@ -28,6 +28,8 @@ interface Row {
   timeout: string;
   maxAttempts: string;
   inputJson: string;
+  x: number;
+  y: number;
 }
 
 let rowSeq = 0;
@@ -41,17 +43,22 @@ function newRow(partial: Partial<Row> = {}): Row {
     timeout: partial.timeout ?? "60",
     maxAttempts: partial.maxAttempts ?? "3",
     inputJson: partial.inputJson ?? "{}",
+    x: partial.x ?? 24,
+    y: partial.y ?? 24,
   };
 }
+
+const NODE_W = 176;
+const PORT_Y = 40;
 
 const HANDLER_HINTS: [string, string][] = [
   ["echo", "Copy the input back (demo)"],
   ["upper", "Shout the text (uppercase)"],
-  ["sleep", "Wait some seconds: {\"seconds\": 5}"],
-  ["flaky", "Demo: fails N times, then succeeds: {\"fail_times\": 2}"],
+  ["sleep", "Wait some seconds"],
+  ["flaky", "Demo: fails N times, then succeeds"],
   ["noop", "Do nothing, succeed"],
-  ["wait_signal", "Pause until someone sends a signal: {\"signal\": \"approval\"}"],
-  ["greet", "Say hello: {\"name\": \"world\"}"],
+  ["wait_signal", "Pause until someone sends a signal"],
+  ["greet", "Say hello"],
 ];
 
 interface Template {
@@ -117,7 +124,6 @@ function validateRows(rows: Row[]): string[] {
       errors.push(`Step "${row.id}" input is not valid JSON.`);
     }
   }
-  // Cycle check (Kahn)
   const indegree = new Map<string, number>(ids.map((id) => [id, 0]));
   const outgoing = new Map<string, string[]>(ids.map((id) => [id, []]));
   for (const row of rows) {
@@ -139,92 +145,168 @@ function validateRows(rows: Row[]): string[] {
       if (d === 0) queue.push(nxt);
     }
   }
-  if (visited < ids.length) errors.push("The steps form a cycle — check “Runs after”.");
+  if (visited < ids.length) errors.push("The steps form a cycle — check the connections.");
   return errors;
 }
 
-function DagPreview({ rows }: { rows: Row[] }) {
-  const layout = useMemo(() => {
-    const byId = new Map(rows.map((r) => [r.id.trim(), r]));
-    const levelOf = new Map<string, number>();
-    const compute = (id: string, guard: Set<string>): number => {
-      if (levelOf.has(id)) return levelOf.get(id)!;
-      if (guard.has(id)) return 0;
-      guard.add(id);
-      const row = byId.get(id);
-      let lvl = 0;
-      for (const dep of row?.dependsOn ?? []) {
-        if (byId.has(dep)) lvl = Math.max(lvl, compute(dep, guard) + 1);
-      }
-      guard.delete(id);
-      levelOf.set(id, lvl);
-      return lvl;
-    };
-    for (const r of rows) compute(r.id.trim(), new Set());
-    const levels = new Map<number, string[]>();
-    for (const [id, lvl] of levelOf.entries()) {
-      if (!levels.has(lvl)) levels.set(lvl, []);
-      levels.get(lvl)!.push(id);
+function autoLayout(rows: Row[]): Row[] {
+  const byId = new Map(rows.map((r) => [r.id.trim(), r]));
+  const levelOf = new Map<string, number>();
+  const compute = (id: string, guard: Set<string>): number => {
+    if (levelOf.has(id)) return levelOf.get(id)!;
+    if (guard.has(id)) return 0;
+    guard.add(id);
+    let lvl = 0;
+    for (const dep of byId.get(id)?.dependsOn ?? []) {
+      if (byId.has(dep)) lvl = Math.max(lvl, compute(dep, guard) + 1);
     }
-    const pos = new Map<string, { x: number; y: number }>();
-    const W = 118, H = 36, GX = 148, GY = 52;
-    let maxX = 0, maxY = 0;
-    for (const [lvl, ids] of [...levels.entries()].sort((a, b) => a[0] - b[0])) {
-      ids.forEach((id, i) => {
-        const x = 8 + lvl * GX;
-        const y = 8 + i * GY;
-        pos.set(id, { x, y });
-        maxX = Math.max(maxX, x + W);
-        maxY = Math.max(maxY, y + H);
-      });
-    }
-    return { pos, W, H, width: maxX + 8, height: maxY + 8 };
-  }, [rows]);
+    guard.delete(id);
+    levelOf.set(id, lvl);
+    return lvl;
+  };
+  for (const r of rows) compute(r.id.trim(), new Set());
+  const perLevel = new Map<number, number>();
+  return rows.map((r) => {
+    const lvl = levelOf.get(r.id.trim()) ?? 0;
+    const idx = perLevel.get(lvl) ?? 0;
+    perLevel.set(lvl, idx + 1);
+    return { ...r, x: 24 + lvl * 220, y: 24 + idx * 110 };
+  });
+}
 
-  if (rows.length === 0) return <p className="muted small">Add steps to see the flow preview.</p>;
-  const edges: { x1: number; y1: number; x2: number; y2: number }[] = [];
-  for (const row of rows) {
-    const target = layout.pos.get(row.id.trim());
-    if (!target) continue;
-    for (const dep of row.dependsOn) {
-      const source = layout.pos.get(dep);
-      if (source) {
-        edges.push({ x1: source.x + layout.W, y1: source.y + layout.H / 2, x2: target.x, y2: target.y + layout.H / 2 });
+interface CanvasProps {
+  rows: Row[];
+  selectedKey: number | null;
+  onSelect: (key: number) => void;
+  onMove: (key: number, x: number, y: number) => void;
+  onConnect: (fromId: string, toKey: number) => void;
+}
+
+function WorkflowCanvas({ rows, selectedKey, onSelect, onMove, onConnect }: CanvasProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 860, h: 340 });
+  const [drag, setDrag] = useState<{ key: number; dx: number; dy: number } | null>(null);
+  const [connect, setConnect] = useState<{ fromKey: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const measure = () => {
+      if (ref.current) setSize({ w: ref.current.clientWidth, h: ref.current.clientHeight });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  const toCanvas = (clientX: number, clientY: number) => {
+    const rect = ref.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
+  const onNodePointerDown = (e: PointerEvent, row: Row) => {
+    if ((e.target as HTMLElement).dataset.port) return;
+    onSelect(row.key);
+    const p = toCanvas(e.clientX, e.clientY);
+    setDrag({ key: row.key, dx: p.x - row.x, dy: p.y - row.y });
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    const p = toCanvas(e.clientX, e.clientY);
+    if (drag) {
+      onMove(drag.key, Math.max(0, Math.min(size.w - NODE_W, p.x - drag.dx)), Math.max(0, Math.min(size.h - 70, p.y - drag.dy)));
+    }
+    if (connect) setConnect({ ...connect, x: p.x, y: p.y });
+  };
+
+  const onPointerUp = (e: PointerEvent) => {
+    if (connect) {
+      const target = (e.target as HTMLElement).closest<HTMLElement>("[data-input-key]");
+      if (target) {
+        const from = rows.find((r) => r.key === connect.fromKey);
+        const toKey = Number(target.dataset.inputKey);
+        if (from && toKey !== connect.fromKey) onConnect(from.id.trim(), toKey);
       }
+      setConnect(null);
+    }
+    setDrag(null);
+  };
+
+  const byId = new Map(rows.map((r) => [r.id.trim(), r]));
+  const edges: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
+  for (const row of rows) {
+    for (const dep of row.dependsOn) {
+      const src = byId.get(dep);
+      if (src) edges.push({ x1: src.x + NODE_W, y1: src.y + PORT_Y, x2: row.x, y2: row.y + PORT_Y, key: `${dep}->${row.id}` });
     }
   }
+  const connectRow = connect ? rows.find((r) => r.key === connect.fromKey) : undefined;
+
   return (
-    <svg
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      width="100%"
-      style={{ maxWidth: 640, height: "auto", display: "block" }}
-      role="img"
-      aria-label="Workflow flow preview"
+    <div
+      ref={ref}
+      className="wf-canvas"
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      role="application"
+      aria-label="Workflow canvas. Drag steps to move them. Drag from a step's right dot to another step to connect them."
     >
-      <defs>
-        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0 0L10 5L0 10z" fill="var(--border-strong)" />
-        </marker>
-      </defs>
-      {edges.map((e, i) => (
-        <line key={i} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke="var(--border-strong)" strokeWidth="1.5" markerEnd="url(#arrow)" />
+      <svg className="wf-canvas-svg" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--border-strong)" />
+          </marker>
+        </defs>
+        {edges.map((e) => (
+          <line key={e.key} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke="var(--border-strong)" strokeWidth="1.6" markerEnd="url(#wf-arrow)" />
+        ))}
+        {connect && connectRow && (
+          <line
+            x1={connectRow.x + NODE_W} y1={connectRow.y + PORT_Y} x2={connect.x} y2={connect.y}
+            stroke="var(--primary)" strokeWidth="1.8" strokeDasharray="5 4"
+          />
+        )}
+      </svg>
+      {rows.map((row) => (
+        <div
+          key={row.key}
+          data-node-key={row.key}
+          className="wf-node"
+          style={{
+            left: row.x,
+            top: row.y,
+            width: NODE_W,
+            borderColor: selectedKey === row.key ? "var(--primary)" : undefined,
+            boxShadow: selectedKey === row.key ? "0 0 0 2px var(--primary-soft)" : undefined,
+          }}
+          onPointerDown={(e) => onNodePointerDown(e, row)}
+        >
+          <div
+            data-input-key={row.key}
+            data-testid={`port-in-${row.key}`}
+            className="wf-port wf-port-in"
+            title="Drop connection here"
+          />
+          <div className="wf-node-title">{row.id.trim() || "unnamed step"}</div>
+          <div className="wf-node-type">{row.type.trim() || "—"}</div>
+          <div
+            data-port="out"
+            data-testid={`port-out-${row.key}`}
+            className="wf-port wf-port-out"
+            title="Drag to connect to another step"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onSelect(row.key);
+              const p = toCanvas(e.clientX, e.clientY);
+              setConnect({ fromKey: row.key, x: p.x, y: p.y });
+            }}
+          />
+        </div>
       ))}
-      {rows.map((row) => {
-        const p = layout.pos.get(row.id.trim());
-        if (!p) return null;
-        return (
-          <g key={row.key}>
-            <rect x={p.x} y={p.y} width={layout.W} height={layout.H} rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" />
-            <text x={p.x + layout.W / 2} y={p.y + 15} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--text)">
-              {(row.id.trim() || "?").slice(0, 16)}
-            </text>
-            <text x={p.x + layout.W / 2} y={p.y + 29} textAnchor="middle" fontSize="9.5" fill="var(--muted)">
-              {(row.type.trim() || "—").slice(0, 18)}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+      {rows.length === 0 && (
+        <p className="muted" style={{ position: "absolute", left: 16, top: 12 }}>Add a step to begin.</p>
+      )}
+    </div>
   );
 }
 
@@ -246,10 +328,8 @@ export default function DefinitionsPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [overallTimeout, setOverallTimeout] = useState("");
-  const [rows, setRows] = useState<Row[]>(() =>
-    TEMPLATES[0].rows.map((r) => newRow(r)),
-  );
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [rows, setRows] = useState<Row[]>(() => autoLayout(TEMPLATES[0].rows.map((r) => newRow(r))));
+  const [selectedKey, setSelectedKey] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -266,6 +346,7 @@ export default function DefinitionsPage() {
   usePolling(load, 15000);
 
   const rowErrors = useMemo(() => validateRows(rows), [rows]);
+  const selected = rows.find((r) => r.key === selectedKey) ?? rows[0] ?? null;
 
   const updateRow = (key: number, patch: Partial<Row>) => {
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -274,8 +355,16 @@ export default function DefinitionsPage() {
   const applyTemplate = (t: Template) => {
     setWorkflowId(t.workflowId);
     setName(t.workflowName);
-    setRows(t.rows.map((r) => newRow(r)));
+    const laid = autoLayout(t.rows.map((r) => newRow(r)));
+    setRows(laid);
+    setSelectedKey(laid[0]?.key ?? null);
     setFormError(null);
+  };
+
+  const addStep = () => {
+    const r = newRow({ x: 24 + (rows.length % 4) * 190, y: 24 + (rows.length % 3) * 96 });
+    setRows((rs) => [...rs, r]);
+    setSelectedKey(r.key);
   };
 
   const onCreate = async (e: FormEvent) => {
@@ -353,7 +442,7 @@ export default function DefinitionsPage() {
   return (
     <div>
       <h1>Workflow definitions</h1>
-      <p className="subtitle">Build a workflow from steps. Publishing a new version never changes runs that already started.</p>
+      <p className="subtitle">Build a workflow on the canvas — drag steps to arrange them, drag from a step’s right dot to another step to connect them. Publishing a new version never changes runs that already started.</p>
       {notice && <div className="banner" role="status">{notice}<button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotice(null)}>Dismiss</button></div>}
 
       {canOperate && (
@@ -384,119 +473,120 @@ export default function DefinitionsPage() {
             </Field>
           </div>
 
-          <h2 style={{ marginTop: 8 }}>Steps</h2>
-          <p className="muted small" style={{ marginTop: 0 }}>
-            Drag steps to reorder. Each step says what to do and what must finish before it (“Runs after”).
-          </p>
-          {rows.map((row, idx) => (
-            <div
-              key={row.key}
-              className="panel"
-              style={{ marginBottom: 10, padding: "12px 16px", ...(dragIndex === idx ? { opacity: 0.55 } : {}) }}
-              draggable
-              onDragStart={() => setDragIndex(idx)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => {
-                if (dragIndex === null || dragIndex === idx) return;
-                setRows((rs) => {
-                  const next = [...rs];
-                  const [moved] = next.splice(dragIndex, 1);
-                  next.splice(idx, 0, moved);
-                  return next;
-                });
-                setDragIndex(null);
-              }}
-              onDragEnd={() => setDragIndex(null)}
-            >
-              <div className="row" style={{ marginBottom: 8 }}>
-                <span className="muted" aria-hidden="true" title="Drag to reorder" style={{ cursor: "grab" }}>⠿</span>
-                <strong>Step {idx + 1}</strong>
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  aria-label={`Remove step ${row.id || idx + 1}`}
-                  onClick={() => setRows((rs) => rs.filter((r) => r.key !== row.key))}
-                >
-                  Remove
-                </button>
-              </div>
-              <div className="form-grid">
-                <Field label="Step name">
-                  <input
-                    required
-                    value={row.id}
-                    onChange={(e) => updateRow(row.key, { id: e.target.value })}
-                    placeholder="e.g. charge-payment"
-                  />
-                </Field>
-                <Field label="What should it do? (task type)">
-                  <input
-                    required
-                    value={row.type}
-                    onChange={(e) => updateRow(row.key, { type: e.target.value })}
-                    list="handler-hints"
-                    placeholder="echo"
-                  />
-                </Field>
-                <Field label="Seconds allowed">
-                  <input type="number" min={1} max={3600} value={row.timeout} onChange={(e) => updateRow(row.key, { timeout: e.target.value })} />
-                </Field>
-                <Field label="Attempts allowed">
-                  <input type="number" min={1} max={20} value={row.maxAttempts} onChange={(e) => updateRow(row.key, { maxAttempts: e.target.value })} />
-                </Field>
-              </div>
-              <Field label="Runs after (empty = start immediately)">
-                <span className="row">
-                  {rows.filter((r) => r.key !== row.key && r.id.trim()).map((other) => (
-                    <label key={other.key} className="row" style={{ gap: 5, fontWeight: 500, fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        style={{ width: "auto", minHeight: 0 }}
-                        checked={row.dependsOn.includes(other.id.trim())}
-                        onChange={(e) =>
-                          updateRow(row.key, {
-                            dependsOn: e.target.checked
-                              ? [...row.dependsOn, other.id.trim()]
-                              : row.dependsOn.filter((d) => d !== other.id.trim()),
-                          })
-                        }
-                      />
-                      {other.id.trim()}
-                    </label>
-                  ))}
-                  {rows.filter((r) => r.key !== row.key && r.id.trim()).length === 0 && (
-                    <span className="muted small">No other steps yet</span>
-                  )}
-                </span>
-              </Field>
-              <Field label="Input (JSON — the step’s data)">
-                <textarea
-                  className="mono"
-                  value={row.inputJson}
-                  onChange={(e) => updateRow(row.key, { inputJson: e.target.value })}
-                  rows={2}
-                  spellCheck={false}
-                />
-              </Field>
+          <div className="row" style={{ marginTop: 6, marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>Canvas</h2>
+            <span className="spacer" />
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRows((rs) => autoLayout(rs))}>
+              Auto-arrange
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={addStep}>
+              + Add step
+            </button>
+          </div>
+
+          <div className="wf-layout">
+            <WorkflowCanvas
+              rows={rows}
+              selectedKey={selected?.key ?? null}
+              onSelect={setSelectedKey}
+              onMove={(key, x, y) => updateRow(key, { x, y })}
+              onConnect={(fromId, toKey) =>
+                updateRow(toKey, {
+                  dependsOn: [...new Set([...(rows.find((r) => r.key === toKey)?.dependsOn ?? []), fromId])],
+                })
+              }
+            />
+            <div className="wf-inspector">
+              {selected ? (
+                <>
+                  <div className="row" style={{ marginBottom: 8 }}>
+                    <strong>Step settings</strong>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`Remove step ${selected.id || ""}`}
+                      onClick={() => {
+                        setRows((rs) => rs.filter((r) => r.key !== selected.key).map((r) => ({
+                          ...r,
+                          dependsOn: r.dependsOn.filter((d) => d !== selected.id.trim()),
+                        })));
+                        setSelectedKey(null);
+                      }}
+                    >
+                      Remove step
+                    </button>
+                  </div>
+                  <Field label="Step name">
+                    <input
+                      required
+                      value={selected.id}
+                      onChange={(e) => updateRow(selected.key, { id: e.target.value })}
+                      placeholder="e.g. charge-payment"
+                    />
+                  </Field>
+                  <Field label="What should it do? (task type)">
+                    <input
+                      required
+                      value={selected.type}
+                      onChange={(e) => updateRow(selected.key, { type: e.target.value })}
+                      list="handler-hints"
+                      placeholder="echo"
+                    />
+                  </Field>
+                  <div className="form-grid">
+                    <Field label="Seconds allowed">
+                      <input type="number" min={1} max={3600} value={selected.timeout} onChange={(e) => updateRow(selected.key, { timeout: e.target.value })} />
+                    </Field>
+                    <Field label="Attempts allowed">
+                      <input type="number" min={1} max={20} value={selected.maxAttempts} onChange={(e) => updateRow(selected.key, { maxAttempts: e.target.value })} />
+                    </Field>
+                  </div>
+                  <Field label="Runs after (empty = start immediately)">
+                    <span className="row">
+                      {rows.filter((r) => r.key !== selected.key && r.id.trim()).map((other) => (
+                        <label key={other.key} className="row" style={{ gap: 5, fontWeight: 500, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            style={{ width: "auto", minHeight: 0 }}
+                            checked={selected.dependsOn.includes(other.id.trim())}
+                            onChange={(e) =>
+                              updateRow(selected.key, {
+                                dependsOn: e.target.checked
+                                  ? [...selected.dependsOn, other.id.trim()]
+                                  : selected.dependsOn.filter((d) => d !== other.id.trim()),
+                              })
+                            }
+                          />
+                          {other.id.trim()}
+                        </label>
+                      ))}
+                      {rows.filter((r) => r.key !== selected.key && r.id.trim()).length === 0 && (
+                        <span className="muted small">No other steps yet</span>
+                      )}
+                    </span>
+                  </Field>
+                  <Field label="Input (JSON — the step’s data)">
+                    <textarea
+                      className="mono"
+                      value={selected.inputJson}
+                      onChange={(e) => updateRow(selected.key, { inputJson: e.target.value })}
+                      rows={3}
+                      spellCheck={false}
+                    />
+                  </Field>
+                </>
+              ) : (
+                <p className="muted small">Select a step on the canvas to edit it, or add a new step.</p>
+              )}
             </div>
-          ))}
+          </div>
           <datalist id="handler-hints">
             {HANDLER_HINTS.map(([value, label]) => (
               <option key={value} value={value} label={label} />
             ))}
           </datalist>
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setRows((rs) => [...rs, newRow()])}
-          >
-            + Add step
-          </button>
-
-          <h2 style={{ marginTop: 18 }}>Flow preview</h2>
-          <DagPreview rows={rows} />
           {rowErrors.length > 0 && (
             <div className="banner banner-error" role="alert" style={{ marginTop: 10 }}>
               {rowErrors[0]}

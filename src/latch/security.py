@@ -61,6 +61,7 @@ class Principal:
     user_email: str | None = None
     api_key_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
+    is_platform_admin: bool = False
 
     @property
     def is_admin(self) -> bool:

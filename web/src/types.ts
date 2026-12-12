@@ -11,6 +11,7 @@ export interface User {
   email: string;
   role: "admin" | "operator" | "viewer";
   is_active?: boolean;
+  is_platform_admin?: boolean;
   created_at?: string | null;
 }
 
@@ -73,6 +74,8 @@ export interface Activity {
   finished_at: string | null;
   run_id?: string;
   workflow_id?: string | null;
+  signal?: string | null;
+  signal_deadline_at?: string | null;
 }
 
 export interface Run {
@@ -159,6 +162,31 @@ export interface ApiKey {
   revoked_at: string | null;
   revoked: boolean;
   api_key?: string;
+}
+
+export interface TenantSummary {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string | null;
+  suspended: boolean;
+  suspended_at: string | null;
+  max_runs_per_day: number;
+  max_active_runs: number;
+  user_count: number;
+  run_count: number;
+}
+
+export interface NotificationChannel {
+  id: string;
+  tenant_id: string;
+  name: string;
+  kind: string;
+  target: string;
+  events: string[];
+  enabled: boolean;
+  has_secret: boolean;
+  created_at: string | null;
 }
 
 export interface Schedule {

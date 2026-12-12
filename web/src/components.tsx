@@ -4,6 +4,7 @@ import { useAuth } from "./auth";
 import { api, ApiError } from "./api";
 import {
   IconAlert,
+  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconClock,
@@ -186,6 +187,7 @@ const NAV: { to: string; label: string; end: boolean; Icon: ComponentType<{ size
   { to: "/definitions", label: "Workflow definitions", end: false, Icon: IconWorkflow },
   { to: "/runs", label: "Runs", end: false, Icon: IconPlay },
   { to: "/schedules", label: "Schedules", end: false, Icon: IconClock },
+  { to: "/approvals", label: "Approvals", end: false, Icon: IconCheck },
   { to: "/workers", label: "Workers", end: false, Icon: IconMonitor },
   { to: "/queue", label: "Queues & retries", end: false, Icon: IconLayers },
   { to: "/dead-letter", label: "Dead letter", end: false, Icon: IconAlert },
@@ -206,6 +208,7 @@ export function Layout() {
   })();
   const [theme, setTheme] = useState<string>(stored === "dark" ? "dark" : "light");
   const [queue, setQueue] = useState<QueueHealth | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -221,6 +224,7 @@ export function Layout() {
     let alive = true;
     const load = () => {
       api.queueHealth().then((q) => { if (alive) setQueue(q); }).catch(() => undefined);
+      api.pendingSignals(1, 0).then((p) => { if (alive) setPendingCount(p.total); }).catch(() => undefined);
     };
     load();
     const id = setInterval(load, 15000);
@@ -262,9 +266,22 @@ export function Layout() {
             >
               <span className="nav-icon"><Icon size={19} /></span>
               <span>{label}</span>
+              {label === "Approvals" && pendingCount > 0 && (
+                <span className="nav-count" aria-label={`${pendingCount} awaiting approval`}>{pendingCount}</span>
+              )}
               <span className="nav-chevron"><IconChevronRight size={15} /></span>
             </NavLink>
           ))}
+          {me?.user.is_platform_admin && (
+            <NavLink
+              to="/platform"
+              className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}
+            >
+              <span className="nav-icon"><IconSettings size={19} /></span>
+              <span>Platform tenants</span>
+              <span className="nav-chevron"><IconChevronRight size={15} /></span>
+            </NavLink>
+          )}
         </nav>
 
         <div className="sidebar-card">

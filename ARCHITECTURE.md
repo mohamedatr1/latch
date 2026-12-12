@@ -49,6 +49,8 @@ the control plane. There is no Redis, Kafka, or extra infrastructure.
   workers, optionally delivered as HMAC-signed webhooks)
 - `schedules` (cron-triggered runs; firing keyed idempotently by slot)
 - `rate_limit_buckets` (fixed-window counters shared across API replicas)
+- `oidc_states`, `user_totps`, `mfa_tickets` (SSO + TOTP MFA; secrets Fernet-encrypted)
+- `notification_channels` (per-tenant webhook/Slack/email delivery targets)
 - `workers` (registration + heartbeat)
 
 All timestamps that matter for leases/deadlines are compared against

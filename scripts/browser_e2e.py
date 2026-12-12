@@ -247,7 +247,28 @@ def main() -> int:
             # Visual builder: default template has 2 steps; add a third.
             page.get_by_role("button", name="+ Add step").click()
             page.get_by_label("Step name").last.fill("extra-e2e")
-            page.get_by_text("Flow preview").wait_for(timeout=30_000)
+            # Drag the first node on the canvas.
+            first_node = page.locator("[data-node-key]").first
+            box = first_node.bounding_box()
+            assert box is not None
+            page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 12)
+            page.mouse.down()
+            page.mouse.move(box["x"] + box["width"] / 2 + 36, box["y"] + 12 + 24, steps=8)
+            page.mouse.up()
+            moved = first_node.bounding_box()
+            assert moved is not None and moved["x"] > box["x"] + 10
+            # Connect first node's output port -> extra step's input port.
+            out_box = page.locator('[data-testid^="port-out-"]').first.bounding_box()
+            in_box = page.locator('[data-testid^="port-in-"]').last.bounding_box()
+            assert out_box is not None and in_box is not None
+            page.mouse.move(out_box["x"] + out_box["width"] / 2, out_box["y"] + out_box["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(in_box["x"] + in_box["width"] / 2, in_box["y"] + in_box["height"] / 2, steps=10)
+            page.mouse.up()
+            # The new step is selected after adding; its "Runs after" greet
+            # checkbox must now be checked from the canvas connection.
+            page.locator("[data-node-key]").last.click()
+            assert page.get_by_label("greet", exact=True).is_checked()
             page.get_by_role("button", name="Create definition version").click()
             try:
                 page.get_by_text("Created browser-wf v1").wait_for(timeout=15_000)

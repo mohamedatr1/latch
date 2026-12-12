@@ -59,6 +59,32 @@ class Settings:
     )
     # Retention: terminal runs older than this are purged by the reconciler (0 = disabled)
     retention_days: int = field(default_factory=lambda: _int("LATCH_RETENTION_DAYS", 0))
+    # OIDC SSO (all unset = disabled)
+    oidc_issuer_url: str | None = field(default_factory=lambda: os.environ.get("OIDC_ISSUER_URL") or None)
+    oidc_client_id: str | None = field(default_factory=lambda: os.environ.get("OIDC_CLIENT_ID") or None)
+    oidc_client_secret: str | None = field(
+        default_factory=lambda: os.environ.get("OIDC_CLIENT_SECRET") or None
+    )
+    oidc_redirect_uri: str | None = field(default_factory=lambda: os.environ.get("OIDC_REDIRECT_URI") or None)
+    oidc_auto_provision: bool = field(
+        default_factory=lambda: os.environ.get("OIDC_AUTO_PROVISION", "").lower() in ("1", "true", "yes")
+    )
+    frontend_url: str = field(
+        default_factory=lambda: os.environ.get("LATCH_FRONTEND_URL", "http://localhost:4173")
+    )
+    # MFA (TOTP) secret encryption key (Fernet key). Unset = MFA setup disabled.
+    totp_encryption_configured: bool = field(
+        default_factory=lambda: bool(os.environ.get("LATCH_TOTP_ENCRYPTION_KEY"))
+    )
+    # Email notifications via SMTP (all unset = email channel disabled)
+    smtp_host: str | None = field(default_factory=lambda: os.environ.get("LATCH_SMTP_HOST") or None)
+    smtp_port: int = field(default_factory=lambda: _int("LATCH_SMTP_PORT", 587))
+    smtp_username: str | None = field(default_factory=lambda: os.environ.get("LATCH_SMTP_USERNAME") or None)
+    smtp_password: str | None = field(default_factory=lambda: os.environ.get("LATCH_SMTP_PASSWORD") or None)
+    smtp_from: str = field(default_factory=lambda: os.environ.get("LATCH_SMTP_FROM", "latch@localhost"))
+    smtp_use_tls: bool = field(
+        default_factory=lambda: os.environ.get("LATCH_SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
+    )
 
     def as_public_dict(self) -> dict:
         return {
@@ -72,6 +98,9 @@ class Settings:
             "rate_limit_backend": self.rate_limit_backend,
             "retention_days": self.retention_days,
             "webhook_configured": bool(self.webhook_url),
+            "oidc_configured": bool(self.oidc_issuer_url and self.oidc_client_id),
+            "mfa_configured": self.totp_encryption_configured,
+            "smtp_configured": bool(self.smtp_host),
         }
 
 

@@ -138,6 +138,40 @@ API-key-only principals cannot change passwords (they have none).
 - **Prometheus alerts:** copy `ops/prometheus/alerts.yml` into your rules and
   the scrape example from `ops/prometheus/prometheus-scrape.example.yml`.
 
+## Identity: OIDC SSO and MFA
+
+- **OIDC**: set `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`,
+  `OIDC_REDIRECT_URI` (your API's `/api/v1/auth/oidc/callback`) and
+  `LATCH_FRONTEND_URL`. The login page then shows a “Continue with SSO”
+  button (tenant slug first). Users are matched by email; with
+  `OIDC_AUTO_PROVISION=true` unknown users are created as **viewer**.
+- **MFA (TOTP)**: generate a key with
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`,
+  set `LATCH_TOTP_ENCRYPTION_KEY`, restart the API. Users enroll under
+  **Settings → Two-factor authentication** (manual secret key or otpauth
+  URI for authenticator apps) and are challenged at every password login.
+
+## Platform tenants (super-admins)
+
+The first bootstrap admin is a platform admin (`is_platform_admin`). Platform
+admins manage **all** tenants from **Platform tenants**: create tenants,
+suspend/resume them (suspended tenants cannot sign in or call the API), and
+set their quotas. Regular tenant admins never see this page (403).
+
+## Notifications
+
+Admins configure channels under **Settings → Completion notifications**
+(webhook with optional HMAC secret, Slack incoming webhook, or email via
+`LATCH_SMTP_*`). Events (`run.completed`, `run.failed`, `activity.*`, or
+empty = all) are delivered by the worker's outbox pass; failures are logged
+and never block the authoritative webhook/DB record.
+
+## Approvals inbox
+
+Runs parked on `wait_signal` appear under **Approvals** (with a nav badge
+count). Approve/reject delivers the signal payload
+(`{"decision": "approved"|"rejected"}`) to that activity.
+
 ## Monitoring
 
 - Health: `/health/live`, `/health/ready`.

@@ -379,6 +379,9 @@ export function SettingsPage() {
           </table>
         </div>
       )}
+      <MfaPanel />
+      {isAdmin && <NotificationsPanel />}
+
       <div className="panel">
         <h2>Session</h2>
         <dl className="kv-grid">
@@ -456,5 +459,205 @@ function QuotasPanel() {
         {busy ? "Saving…" : "Save limits"}
       </button>
     </form>
+  );
+}
+
+function MfaPanel() {
+  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [disablePassword, setDisablePassword] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const startSetup = async () => {
+    setMsg(null);
+    setBusy(true);
+    try {
+      const s = await api.mfaSetup();
+      setSetup(s);
+    } catch (err) {
+      setMsg(err instanceof ApiError ? `Failed: ${err.message} (${err.code})` : "Setup failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async (e: FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try {
+      await api.mfaConfirm(code.trim());
+      setMsg("Two-factor authentication is enabled. You'll be asked for a code at every sign-in.");
+      setSetup(null);
+      setCode("");
+    } catch (err) {
+      setMsg(err instanceof ApiError ? `Failed: ${err.message} (${err.code})` : "Confirmation failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async (e: FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setBusy(true);
+    try {
+      await api.mfaDisable(disablePassword);
+      setMsg("Two-factor authentication disabled.");
+      setDisablePassword("");
+    } catch (err) {
+      setMsg(err instanceof ApiError ? `Failed: ${err.message} (${err.code})` : "Disable failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="panel">
+      <h2>Two-factor authentication (authenticator app)</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Adds a 6-digit code from your authenticator app (Google/Microsoft Authenticator, 1Password…)
+        after your password at sign-in.
+      </p>
+      {msg && <div className="banner" role="status">{msg}</div>}
+      {!setup ? (
+        <button type="button" className="btn btn-secondary" onClick={() => void startSetup()} disabled={busy}>
+          {busy ? "Preparing…" : "Set up authenticator"}
+        </button>
+      ) : (
+        <form onSubmit={confirm}>
+          <Field label="Manual secret key (enter this in your authenticator app)">
+            <input readOnly value={setup.secret} className="mono" onFocus={(e) => e.target.select()} />
+          </Field>
+          <Field label="Or paste this setup link">
+            <input readOnly value={setup.otpauth_uri} className="mono" onFocus={(e) => e.target.select()} />
+          </Field>
+          <Field label="Enter the 6-digit code to enable">
+            <input required inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456" />
+          </Field>
+          <button type="submit" className="btn" disabled={busy}>
+            {busy ? "Enabling…" : "Enable two-factor"}
+          </button>
+        </form>
+      )}
+      <form onSubmit={disable} style={{ marginTop: 18 }}>
+        <Field label="Turn off (confirm with your password)">
+          <input type="password" value={disablePassword} onChange={(e) => setDisablePassword(e.target.value)} autoComplete="current-password" />
+        </Field>
+        <button type="submit" className="btn btn-ghost" disabled={busy || !disablePassword}>
+          Disable two-factor
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function NotificationsPanel() {
+  const [items, setItems] = useState<import("../types").NotificationChannel[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState("webhook");
+  const [target, setTarget] = useState("");
+  const [secret, setSecret] = useState("");
+  const [eventsText, setEventsText] = useState("run.completed,run.failed");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api.listNotifications(50, 0)
+      .then((p) => { setItems(p.items); setError(null); })
+      .catch(setError);
+  }, []);
+  usePolling(load, 20000);
+
+  const onCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setBusy(true);
+    try {
+      await api.createNotification({
+        name: name.trim(),
+        kind,
+        target: target.trim(),
+        ...(secret.trim() ? { secret: secret.trim() } : {}),
+        events: eventsText.split(",").map((s) => s.trim()).filter(Boolean),
+      });
+      setName(""); setTarget(""); setSecret("");
+      load();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? `${err.message} (${err.code})` : "Create failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="panel">
+      <h2>Completion notifications</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Get told when runs finish: POST to a webhook, ping a Slack channel, or receive an email.
+        Events like <code>run.completed</code>, <code>run.failed</code>, <code>activity.completed</code> —
+        empty list means all events.
+      </p>
+      {formError && <p className="form-error" role="alert">{formError}</p>}
+      <form onSubmit={onCreate}>
+        <div className="form-grid">
+          <Field label="Name">
+            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Ops Slack" />
+          </Field>
+          <Field label="Channel type">
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="webhook">Webhook (HTTP POST)</option>
+              <option value="slack">Slack (incoming webhook)</option>
+              <option value="email">Email</option>
+            </select>
+          </Field>
+          <Field label={kind === "email" ? "Email address" : "Webhook URL"}>
+            <input required value={target} onChange={(e) => setTarget(e.target.value)} placeholder={kind === "email" ? "ops@company.com" : "https://hooks.example.com/…"} />
+          </Field>
+          <Field label="Signing secret (webhook only, optional)">
+            <input value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="shared secret" />
+          </Field>
+          <Field label="Events (comma-separated, empty = all)">
+            <input value={eventsText} onChange={(e) => setEventsText(e.target.value)} className="mono" />
+          </Field>
+        </div>
+        <button type="submit" className="btn" disabled={busy}>
+          {busy ? "Adding…" : "Add channel"}
+        </button>
+      </form>
+      {error && !items ? (
+        <ErrorState error={error} onRetry={load} />
+      ) : !items ? (
+        <Spinner label="Loading channels…" />
+      ) : items.length === 0 ? (
+        <p className="muted small">No notification channels yet.</p>
+      ) : (
+        <div className="table-wrap" style={{ marginTop: 14 }}>
+          <table className="table">
+            <thead><tr><th>Name</th><th>Type</th><th>Target</th><th>Events</th><th>Actions</th></tr></thead>
+            <tbody>
+              {items.map((c) => (
+                <tr key={c.id}>
+                  <td><strong>{c.name}</strong></td>
+                  <td><StatusBadge status={c.kind.toUpperCase()} /></td>
+                  <td className="mono small">{c.target}{c.has_secret ? " (signed)" : ""}</td>
+                  <td className="mono small">{c.events.length ? c.events.join(", ") : "all"}</td>
+                  <td>
+                    <ConfirmButton
+                      label="Delete"
+                      confirmLabel="Confirm delete"
+                      className="btn btn-danger btn-sm"
+                      onConfirm={() => { void api.deleteNotification(c.id).then(load); }}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
