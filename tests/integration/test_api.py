@@ -1,0 +1,204 @@
+"""API tests: auth, roles, tenant isolation, run lifecycle over HTTP."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.conftest import auth, drain_worker, make_tenant, make_worker
+
+
+async def _run_to_completion(client, token, workflow_id="wf"):
+    resp = client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": workflow_id})
+    assert resp.status_code == 201, resp.text
+    run = resp.json()
+    await drain_worker(make_worker())
+    return run
+
+
+def test_health_endpoints(client):
+    assert client.get("/health/live").json() == {"status": "ok"}
+    ready = client.get("/health/ready")
+    assert ready.status_code == 200 and ready.json()["database"] == "ok"
+
+
+def test_bootstrap_only_once_and_login(client):
+    resp = client.post(
+        "/api/v1/auth/bootstrap",
+        json={
+            "tenant_name": "Acme",
+            "tenant_slug": "acme",
+            "admin_email": "admin@acme.test",
+            "password": "correct-horse-1",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    token = resp.json()["access_token"]
+    again = client.post(
+        "/api/v1/auth/bootstrap",
+        json={
+            "tenant_name": "Other",
+            "tenant_slug": "other",
+            "admin_email": "a@other.test",
+            "password": "correct-horse-1",
+        },
+    )
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "BOOTSTRAP_CLOSED"
+
+    bad = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "wrong-password"},
+    )
+    assert bad.status_code == 401
+
+    ok = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert ok.status_code == 200
+    me = client.get("/api/v1/me", headers=auth(token))
+    assert me.status_code == 200 and me.json()["user"]["role"] == "admin"
+
+
+def test_unauthenticated_rejected(client, tenant_a):
+    resp = client.get("/api/v1/runs")
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.asyncio
+async def test_definition_run_lifecycle_and_idempotency(client, tenant_a):
+    _, _, token = tenant_a
+    created = client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={
+            "workflow_id": "wf",
+            "name": "WF",
+            "activities": [{"id": "a", "type": "upper", "input": {"text": "hi"}}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["version"] == 1
+
+    run = await _run_to_completion(client, token)
+    detail = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token)).json()
+    assert detail["status"] == "COMPLETED"
+    assert detail["output"]["a"] == {"text": "HI"}
+
+    events = client.get(f"/api/v1/runs/{run['id']}/events", headers=auth(token)).json()
+    assert events["total"] >= 3
+
+    # Idempotent duplicate returns the same run with 200.
+    first = client.post(
+        "/api/v1/runs", headers=auth(token), json={"workflow_id": "wf", "idempotency_key": "dup-1"}
+    )
+    second = client.post(
+        "/api/v1/runs", headers=auth(token), json={"workflow_id": "wf", "idempotency_key": "dup-1"}
+    )
+    assert first.status_code == 201 and second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_via_api(client, tenant_a):
+    _, _, token = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+    run = client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": "wf"}).json()
+    cancelled = client.post(f"/api/v1/runs/{run['id']}/cancel", headers=auth(token))
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "CANCELLED"
+
+
+def test_role_enforcement(client, tenant_a):
+    _, _, admin_token = tenant_a
+    _, _, viewer_token = make_tenant("view-co", "viewer@view.test", "viewer")
+    headers_v = auth(viewer_token)
+    resp = client.post(
+        "/api/v1/workflow-definitions",
+        headers=headers_v,
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+    assert resp.status_code == 403
+
+    # Operator cannot manage API keys; admin can, and the key works.
+    _, _, operator_token = make_tenant("op-co", "op@op.test", "operator")
+    resp = client.post("/api/v1/api-keys", headers=auth(operator_token), json={"name": "k"})
+    assert resp.status_code == 403
+    created = client.post("/api/v1/api-keys", headers=auth(admin_token), json={"name": "svc"})
+    assert created.status_code == 201, created.text
+    api_key = created.json()["api_key"]
+    assert api_key.startswith("latch_")
+    assert client.get("/api/v1/me", headers=auth(api_key)).status_code == 200
+    # Revoked key stops working.
+    key_id = created.json()["id"]
+    assert client.delete(f"/api/v1/api-keys/{key_id}", headers=auth(admin_token)).status_code == 204
+    assert client.get("/api/v1/me", headers=auth(api_key)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_tenant_isolation_adversarial(client, tenant_a, tenant_b):
+    _, _, token_a = tenant_a
+    _, _, token_b = tenant_b
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token_a),
+        json={"workflow_id": "secret-wf", "name": "Secret", "activities": [{"id": "a", "type": "echo"}]},
+    )
+    run = await _run_to_completion(client, token_a, workflow_id="secret-wf")
+
+    # Tenant B cannot fetch A's run, definition, events, or start A's workflow.
+    assert client.get(f"/api/v1/runs/{run['id']}", headers=auth(token_b)).status_code == 404
+    assert client.get(f"/api/v1/runs/{run['id']}/events", headers=auth(token_b)).status_code == 404
+    assert (
+        client.get(f"/api/v1/workflow-definitions/{run['definition_id']}", headers=auth(token_b)).status_code
+        == 404
+    )
+    assert client.post(f"/api/v1/runs/{run['id']}/cancel", headers=auth(token_b)).status_code == 404
+    assert (
+        client.post("/api/v1/runs", headers=auth(token_b), json={"workflow_id": "secret-wf"}).status_code
+        == 404
+    )
+    runs_b = client.get("/api/v1/runs", headers=auth(token_b)).json()
+    assert runs_b["total"] == 0
+    defs_b = client.get("/api/v1/workflow-definitions", headers=auth(token_b)).json()
+    assert defs_b["total"] == 0
+    usage_b = client.get("/api/v1/tenants/me/usage", headers=auth(token_b)).json()
+    assert usage_b["definitions"] == 0
+
+
+def test_validation_errors_have_envelope(client, tenant_a):
+    _, _, token = tenant_a
+    resp = client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={
+            "workflow_id": "wf",
+            "name": "WF",
+            "activities": [
+                {"id": "a", "type": "echo", "depends_on": ["b"]},
+                {"id": "b", "type": "echo", "depends_on": ["a"]},
+            ],
+        },
+    )
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+    assert "correlation_id" in body["error"]
+
+
+def test_pagination_shape(client, tenant_a):
+    _, _, token = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(token),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+    for _ in range(3):
+        client.post("/api/v1/runs", headers=auth(token), json={"workflow_id": "wf"})
+    page = client.get("/api/v1/runs?limit=2&offset=0", headers=auth(token)).json()
+    assert page["total"] == 3 and len(page["items"]) == 2 and page["limit"] == 2

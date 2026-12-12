@@ -1,0 +1,45 @@
+import type { ReactNode } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { useAuth } from "./auth";
+import { Layout, Spinner } from "./components";
+import LoginPage from "./pages/Login";
+import OverviewPage from "./pages/Overview";
+import DefinitionsPage from "./pages/Definitions";
+import RunsPage from "./pages/Runs";
+import RunDetailPage from "./pages/RunDetail";
+import { DeadLetterPage, QueuePage, WorkersPage } from "./pages/Ops";
+import { CredentialsPage, HealthPage, SettingsPage } from "./pages/Admin";
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { me, loading } = useAuth();
+  if (loading) return <Spinner label="Restoring your session…" />;
+  if (!me) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <Layout />
+          </RequireAuth>
+        }
+      >
+        <Route index element={<OverviewPage />} />
+        <Route path="definitions" element={<DefinitionsPage />} />
+        <Route path="runs" element={<RunsPage />} />
+        <Route path="runs/:id" element={<RunDetailPage />} />
+        <Route path="workers" element={<WorkersPage />} />
+        <Route path="queue" element={<QueuePage />} />
+        <Route path="dead-letter" element={<DeadLetterPage />} />
+        <Route path="credentials" element={<CredentialsPage />} />
+        <Route path="health" element={<HealthPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}

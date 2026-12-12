@@ -1,0 +1,241 @@
+"""Synchronous typed client for the Latch API.
+
+Example:
+    client = LatchClient("http://localhost:8000", api_key="latch_...")
+    run = client.start_run("my-workflow", input={}, idempotency_key="order-123")
+    print(client.get_run(run["id"])["status"])
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+
+class LatchError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: Any = None):
+        super().__init__(f"{status} {code}: {message}")
+        self.status = status
+        self.code = code
+        self.message = message
+        self.details = details
+
+
+class LatchClient:
+    def __init__(
+        self,
+        base_url: str = "http://localhost:8000",
+        *,
+        api_key: str | None = None,
+        token: str | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        secret = api_key or token
+        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        self._http = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> LatchClient:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # -- plumbing ---------------------------------------------------------
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        resp = self._http.request(method, path, **kwargs)
+        if resp.status_code == 204:
+            return None
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {"detail": resp.text}
+        if resp.status_code >= 400:
+            err = data.get("error", {}) if isinstance(data, dict) else {}
+            raise LatchError(
+                resp.status_code,
+                err.get("code", "HTTP_ERROR"),
+                err.get("message", data.get("detail", "request failed")),
+                err.get("details"),
+            )
+        return data
+
+    def _paged(self, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        offset = 0
+        limit = 200
+        while True:
+            p = {**(params or {}), "limit": limit, "offset": offset}
+            page = self._request("GET", path, params=p)
+            out.extend(page["items"])
+            if len(out) >= page["total"] or len(page["items"]) < limit:
+                return out
+            offset += limit
+
+    # -- health / auth ------------------------------------------------------
+    def health(self) -> dict[str, Any]:
+        return self._request("GET", "/health/live")
+
+    def ready(self) -> dict[str, Any]:
+        return self._request("GET", "/health/ready")
+
+    def bootstrap(
+        self, tenant_name: str, tenant_slug: str, admin_email: str, password: str
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/bootstrap",
+            json={
+                "tenant_name": tenant_name,
+                "tenant_slug": tenant_slug,
+                "admin_email": admin_email,
+                "password": password,
+            },
+        )
+
+    def login(self, tenant_slug: str, email: str, password: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/login",
+            json={"tenant_slug": tenant_slug, "email": email, "password": password},
+        )
+
+    def logout(self) -> None:
+        self._request("POST", "/api/v1/auth/logout")
+
+    def me(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/me")
+
+    def set_token(self, token: str) -> None:
+        self._http.headers["Authorization"] = f"Bearer {token}"
+
+    # -- users / keys ---------------------------------------------------------
+    def create_user(self, email: str, password: str, role: str = "viewer") -> dict[str, Any]:
+        return self._request(
+            "POST", "/api/v1/users", json={"email": email, "password": password, "role": role}
+        )
+
+    def list_users(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/users")
+
+    def create_api_key(
+        self, name: str, role: str = "operator", expires_days: int | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"name": name, "role": role}
+        if expires_days:
+            body["expires_days"] = expires_days
+        return self._request("POST", "/api/v1/api-keys", json=body)
+
+    def list_api_keys(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/api-keys")
+
+    def revoke_api_key(self, key_id: str) -> None:
+        self._request("DELETE", f"/api/v1/api-keys/{key_id}")
+
+    # -- definitions ----------------------------------------------------------
+    def create_definition(
+        self,
+        workflow_id: str,
+        name: str,
+        activities: list[dict[str, Any]],
+        description: str | None = None,
+        timeout_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"workflow_id": workflow_id, "name": name, "activities": activities}
+        if description:
+            body["description"] = description
+        if timeout_seconds:
+            body["timeout_seconds"] = timeout_seconds
+        return self._request("POST", "/api/v1/workflow-definitions", json=body)
+
+    def list_definitions(self, workflow_id: str | None = None) -> list[dict[str, Any]]:
+        params = {"workflow_id": workflow_id} if workflow_id else {}
+        return self._paged("/api/v1/workflow-definitions", params)
+
+    def get_definition(self, definition_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/workflow-definitions/{definition_id}")
+
+    def list_versions(self, workflow_id: str) -> list[dict[str, Any]]:
+        return self._paged(f"/api/v1/workflows/{workflow_id}/versions")
+
+    def get_workflow(self, workflow_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/workflows/{workflow_id}")
+
+    # -- runs -------------------------------------------------------------------
+    def start_run(
+        self,
+        workflow_id: str,
+        input: dict[str, Any] | None = None,
+        version: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"workflow_id": workflow_id, "input": input or {}}
+        if version is not None:
+            body["version"] = version
+        if idempotency_key:
+            body["idempotency_key"] = idempotency_key
+        return self._request("POST", "/api/v1/runs", json=body)
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/runs/{run_id}")
+
+    def list_runs(self, status: str | None = None, workflow_id: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if workflow_id:
+            params["workflow_id"] = workflow_id
+        return self._paged("/api/v1/runs", params)
+
+    def cancel_run(self, run_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/runs/{run_id}/cancel")
+
+    def retry_run(self, run_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/runs/{run_id}/retry")
+
+    def run_events(self, run_id: str) -> list[dict[str, Any]]:
+        return self._paged(f"/api/v1/runs/{run_id}/events")
+
+    def wait_for_run(
+        self, run_id: str, timeout_seconds: float = 300.0, poll_seconds: float = 0.5
+    ) -> dict[str, Any]:
+        import time
+
+        deadline = time.monotonic() + timeout_seconds
+        terminal = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
+        while True:
+            run = self.get_run(run_id)
+            if run["status"] in terminal:
+                return run
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"run {run_id} did not finish within {timeout_seconds}s (status={run['status']})"
+                )
+            time.sleep(poll_seconds)
+
+    # -- operations -------------------------------------------------------------
+    def list_workers(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/workers")
+
+    def queue_health(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/queue/health")
+
+    def dead_letter(self) -> list[dict[str, Any]]:
+        return self._paged("/api/v1/queue/dead-letter")
+
+    def usage(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/tenants/me/usage")
+
+    def outbox(self, status: str | None = None) -> list[dict[str, Any]]:
+        params = {"status": status} if status else {}
+        return self._paged("/api/v1/outbox", params)
+
+    def settings(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/settings")
+
+    def metrics(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/metrics")

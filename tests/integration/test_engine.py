@@ -1,0 +1,500 @@
+"""Integration tests against real PostgreSQL (conftest migrates latch_test)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import func, select, update
+
+from latch import engine
+from latch.domain import validate_definition
+from latch.handlers import builtin_handlers
+from latch.models import ActivityRun, OutboxEvent, WorkflowRun
+from tests.conftest import drain_worker, make_worker
+
+
+def define(db, tenant_id, workflow_id="wf", activities=None, timeout=None):
+    specs, _ = validate_definition(
+        workflow_id,
+        activities or [{"id": "a", "type": "echo", "input": {"x": 1}}],
+        timeout,
+    )
+    return engine.create_definition(
+        db,
+        tenant_id=tenant_id,
+        workflow_id=workflow_id,
+        name="WF",
+        description=None,
+        timeout_seconds=timeout,
+        specs=specs,
+        created_by=None,
+    )
+
+
+def start(db, tenant_id, definition, key=None):
+    run, created = engine.start_run(
+        db,
+        tenant_id=tenant_id,
+        definition=definition,
+        run_input={},
+        idempotency_key=key,
+        actor="test",
+    )
+    db.commit()
+    return run, created
+
+
+def get_run(db, run_id):
+    db.expire_all()
+    return db.get(WorkflowRun, run_id)
+
+
+def activities(db, run_id):
+    db.expire_all()
+    return list(
+        db.execute(
+            select(ActivityRun).where(ActivityRun.run_id == run_id).order_by(ActivityRun.created_at)
+        ).scalars()
+    )
+
+
+async def test_run_completes_end_to_end_with_dependencies(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {"id": "say", "type": "upper", "input": {"text": "hello"}},
+                {"id": "wrap", "type": "echo", "depends_on": ["say"]},
+            ],
+        )
+        run, created = start(db, tenant_id, definition)
+        assert created
+        assert get_run(db, run.id).status == "RUNNING"
+    finally:
+        db.close()
+
+    await drain_worker(make_worker(tenant_id=tenant_id))
+
+    db = get_session_factory()()
+    try:
+        done = get_run(db, run.id)
+        assert done.status == "COMPLETED"
+        assert done.output["say"] == {"text": "HELLO"}
+        acts = {a.activity_id: a for a in activities(db, run.id)}
+        assert acts["wrap"].status == "COMPLETED"
+        assert acts["wrap"].output["echo"]["_dependencies"]["say"] == {"text": "HELLO"}
+        outbox_count = db.execute(
+            select(func.count()).select_from(OutboxEvent).where(OutboxEvent.aggregate_id == str(run.id))
+        ).scalar_one()
+        assert outbox_count >= 1
+    finally:
+        db.close()
+
+
+async def test_definition_versions_are_immutable_and_pinned(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        v1 = define(db, tenant_id, activities=[{"id": "a", "type": "echo", "input": {"v": 1}}])
+        db.commit()
+        v2 = define(db, tenant_id, activities=[{"id": "a", "type": "echo", "input": {"v": 2}}])
+        db.commit()
+        assert (v1.version, v2.version) == (1, 2)
+        run_v1, _ = start(db, tenant_id, v1)
+        run_v1_id = run_v1.id
+        assert get_run(db, run_v1_id).version == 1
+        assert activities(db, run_v1_id)[0].input == {"v": 1}
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run_v1_id).output["a"]["echo"] == {"v": 1}
+    finally:
+        db.close()
+
+
+async def test_duplicate_idempotent_start_returns_same_run(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        db.commit()
+        run1, created1 = start(db, tenant_id, definition, key="order-42")
+        run2, created2 = start(db, tenant_id, definition, key="order-42")
+        assert created1 and not created2
+        assert run1.id == run2.id
+        count = db.execute(select(func.count()).select_from(WorkflowRun)).scalar_one()
+        assert count == 1
+    finally:
+        db.close()
+
+
+async def test_transient_failure_retries_then_succeeds(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {
+                    "id": "flaky",
+                    "type": "flaky",
+                    "input": {"fail_times": 2},
+                    "max_attempts": 3,
+                    "retry": {
+                        "initial_delay_seconds": 0,
+                        "max_delay_seconds": 0,
+                        "multiplier": 1,
+                        "jitter": 0,
+                    },
+                }
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    worker = make_worker(tenant_id=tenant_id)
+    await drain_worker(worker)
+    db = get_session_factory()()
+    try:
+        # Retry is scheduled in the future row-time; claim requires due time.
+        # With 0 delay it is immediately claimable, drain again to be safe.
+        assert get_run(db, run.id).status in ("COMPLETED", "WAITING", "RUNNING")
+        act = activities(db, run.id)[0]
+        if act.status == "RETRYING":
+            db.execute(
+                update(ActivityRun).where(ActivityRun.id == act.id).values(next_attempt_at=engine.db_now(db))
+            )
+            db.commit()
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+        act = activities(db, run.id)[0]
+        assert act.attempt == 3 and act.status == "COMPLETED"
+    finally:
+        db.close()
+
+
+async def test_permanent_failure_is_not_retried(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db, tenant_id, activities=[{"id": "bad", "type": "upper", "input": {"text": 123}}]
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "FAILED"
+        act = activities(db, run.id)[0]
+        assert act.status == "FAILED" and act.attempt == 1
+    finally:
+        db.close()
+
+
+async def test_retry_exhaustion_goes_to_dead_letter(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {
+                    "id": "flaky",
+                    "type": "flaky",
+                    "input": {"fail_times": 99},
+                    "max_attempts": 2,
+                    "retry": {
+                        "initial_delay_seconds": 0,
+                        "max_delay_seconds": 0,
+                        "multiplier": 1,
+                        "jitter": 0,
+                    },
+                }
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    worker = make_worker(tenant_id=tenant_id)
+    for _ in range(4):
+        await drain_worker(worker)
+        db = get_session_factory()()
+        try:
+            act = activities(db, run.id)[0]
+            if act.status == "RETRYING":
+                db.execute(
+                    update(ActivityRun)
+                    .where(ActivityRun.id == act.id)
+                    .values(next_attempt_at=engine.db_now(db))
+                )
+                db.commit()
+            else:
+                break
+        finally:
+            db.close()
+    db = get_session_factory()()
+    try:
+        act = activities(db, run.id)[0]
+        assert act.status == "DEAD_LETTER" and act.attempt == 2
+        assert get_run(db, run.id).status == "FAILED"
+    finally:
+        db.close()
+
+
+async def test_activity_timeout_is_recorded(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {
+                    "id": "slow",
+                    "type": "sleep",
+                    "input": {"seconds": 30},
+                    "timeout_seconds": 1,
+                    "max_attempts": 1,
+                }
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        act = activities(db, run.id)[0]
+        assert act.status == "TIMED_OUT" and act.error_code == "TIMEOUT"
+        assert get_run(db, run.id).status == "FAILED"
+    finally:
+        db.close()
+
+
+async def test_lease_expiry_and_fencing_reject_stale_worker(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        claimed = engine.claim_activity(db, worker_id="worker-stale", tenant_id=tenant_id, lease_seconds=30)
+        db.commit()
+        assert claimed is not None
+        stale_token = claimed.fencing_token
+        # Simulate the stale worker's lease lapsing, then reconcile.
+        db.execute(
+            update(ActivityRun)
+            .where(ActivityRun.id == claimed.activity_pk)
+            .values(lease_expires_at=engine.db_now(db) - timedelta(seconds=1))
+        )
+        db.commit()
+        counts = engine.reconcile(db)
+        db.commit()
+        assert counts["leases_expired"] == 1
+        act = activities(db, run.id)[0]
+        assert act.status == "RETRYING"
+        db.execute(
+            update(ActivityRun).where(ActivityRun.id == act.id).values(next_attempt_at=engine.db_now(db))
+        )
+        db.commit()
+        reclaimed = engine.claim_activity(db, worker_id="worker-new", tenant_id=tenant_id, lease_seconds=30)
+        db.commit()
+        assert reclaimed is not None and reclaimed.fencing_token > stale_token
+        # Stale worker cannot complete anymore.
+        result = engine.complete_activity(db, claimed.activity_pk, "worker-stale", stale_token, {"x": 1})
+        db.commit()
+        assert result == "lease_lost"
+        # New worker can.
+        result = engine.complete_activity(
+            db, reclaimed.activity_pk, "worker-new", reclaimed.fencing_token, {"x": 1}
+        )
+        db.commit()
+        assert result == "completed"
+        assert get_run(db, run.id).status == "COMPLETED"
+    finally:
+        db.close()
+
+
+async def test_concurrent_claims_never_double_claim(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id, activities=[{"id": f"a{i}", "type": "echo"} for i in range(20)])
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+
+    import asyncio
+
+    async def claimer(idx):
+        worker = make_worker(tenant_id=tenant_id)
+        worker.worker_id = f"claimer-{idx}"
+        task = await worker.claim_one()
+        return (worker, task) if task is not None else None
+
+    results = await asyncio.gather(*(claimer(i) for i in range(10)))
+    pairs = [p for p in results if p is not None]
+    all_claimed = [task.activity_pk for _w, task in pairs]
+    assert len(all_claimed) == len(set(all_claimed)), "duplicate claim detected"
+    assert all_claimed, "expected at least one claim"
+    # Execute the concurrently-claimed tasks with their claiming workers,
+    # then drain whatever remains.
+    for worker, task in pairs:
+        await worker._execute(task)
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+    finally:
+        db.close()
+
+
+async def test_cancel_pending_run(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        run = engine.cancel_run(db, get_run(db, run.id), actor="test")
+        db.commit()
+        assert run.status == "CANCELLED"
+        assert activities(db, run.id)[0].status == "CANCELLED"
+    finally:
+        db.close()
+
+
+async def test_manual_retry_of_failed_run(tenant_a):
+    tenant_id = tenant_a[0]
+    registry = builtin_handlers()
+    calls = {"n": 0}
+
+    async def fail_first(input_, ctx):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            from latch.domain import PermanentError
+
+            raise PermanentError("boom first time")
+        return {"ok": True}
+
+    registry.register("fail_once", fail_first)
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id, activities=[{"id": "a", "type": "fail_once"}])
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(registry=registry, tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "FAILED"
+        retried = engine.retry_run(db, get_run(db, run.id), actor="test")
+        db.commit()
+        assert retried.status in ("RUNNING", "WAITING")
+    finally:
+        db.close()
+    await drain_worker(make_worker(registry=registry, tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+    finally:
+        db.close()
+
+
+async def test_run_deadline_times_out_via_reconciler(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id, timeout=3600)
+        run, _ = start(db, tenant_id, definition)
+        db.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.id == run.id)
+            .values(deadline_at=engine.db_now(db) - timedelta(seconds=1))
+        )
+        db.commit()
+        counts = engine.reconcile(db)
+        db.commit()
+        assert counts["runs_timed_out"] == 1
+        assert get_run(db, run.id).status == "TIMED_OUT"
+    finally:
+        db.close()
+
+
+async def test_unknown_handler_is_permanent_failure(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id, activities=[{"id": "a", "type": "no-such-handler"}])
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        act = activities(db, run.id)[0]
+        assert act.status == "FAILED" and act.error_code == "UNKNOWN_HANDLER"
+    finally:
+        db.close()
+
+
+async def test_outbox_publishes_pending_rows(tenant_a):
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    await drain_worker(make_worker(tenant_id=tenant_id))
+    db = get_session_factory()()
+    try:
+        published = engine.publish_outbox(db)
+        db.commit()
+        assert published >= 1
+        pending = db.execute(
+            select(func.count()).select_from(OutboxEvent).where(OutboxEvent.status == "PENDING")
+        ).scalar_one()
+        assert pending == 0
+    finally:
+        db.close()

@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "latch"
+version = "1.0.0"
+description = "PostgreSQL-backed durable workflow execution engine"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Latch contributors" }]
+dependencies = [
+    "fastapi==0.168.0",
+    "uvicorn[standard]==0.34.0",
+    "sqlalchemy==2.0.36",
+    "alembic==1.14.0",
+    "psycopg[binary]==3.2.3",
+    "pydantic==2.10.3",
+    "httpx==0.28.1",
+    "opentelemetry-api==1.46.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "hypothesis==6.123.2",
+    "ruff==0.8.4",
+    "mypy==1.14.0",
+    "pip-audit==2.7.3",
+]
+
+[project.scripts]
+latch-server = "latch.main:main"
+latch-worker = "latch.worker:main"
+latch-migrate = "latch.main:migrate"
+latch = "latch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# B008: FastAPI's Depends()/Query() in default arguments is the framework idiom.
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+ignore_missing_imports = true
+warn_unused_ignores = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

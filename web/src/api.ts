@@ -1,0 +1,140 @@
+import type {
+  ApiKey,
+  Definition,
+  Me,
+  OutboxRow,
+  Paged,
+  QueueHealth,
+  Run,
+  RunEvent,
+  Usage,
+  User,
+  Worker,
+} from "./types";
+
+const BASE: string = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8000";
+const TOKEN_KEY = "latch_token";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details: unknown;
+  constructor(status: number, code: string, message: string, details: unknown) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let resp: Response;
+  try {
+    resp = await fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", `Cannot reach the Latch API at ${BASE}. Is the server running?`, null);
+  }
+  if (resp.status === 204) return undefined as T;
+  const data: unknown = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = (data as { error?: { code?: string; message?: string; details?: unknown } }).error;
+    if (resp.status === 401 && token && !path.includes("/auth/")) {
+      setToken(null);
+      window.location.hash = "";
+      if (window.location.pathname !== "/login") window.location.replace("/login");
+    }
+    throw new ApiError(resp.status, err?.code ?? "HTTP_ERROR", err?.message ?? resp.statusText, err?.details ?? null);
+  }
+  return data as T;
+}
+
+interface AuthResponse {
+  tenant: Me["tenant"];
+  user: User;
+  access_token: string;
+  token_type: string;
+}
+
+export const api = {
+  base: BASE,
+  healthLive: () => request<{ status: string }>("GET", "/health/live"),
+  healthReady: () => request<{ status: string; database?: string }>("GET", "/health/ready"),
+  bootstrap: (b: { tenant_name: string; tenant_slug: string; admin_email: string; password: string }) =>
+    request<AuthResponse>("POST", "/api/v1/auth/bootstrap", b),
+  login: (b: { tenant_slug: string; email: string; password: string }) =>
+    request<AuthResponse>("POST", "/api/v1/auth/login", b),
+  logout: () => request<void>("POST", "/api/v1/auth/logout"),
+  me: () => request<Me>("GET", "/api/v1/me"),
+
+  listUsers: (limit = 50, offset = 0) =>
+    request<Paged<User>>("GET", `/api/v1/users?limit=${limit}&offset=${offset}`),
+  createUser: (b: { email: string; password: string; role: string }) =>
+    request<User>("POST", "/api/v1/users", b),
+
+  listApiKeys: (limit = 50, offset = 0) =>
+    request<Paged<ApiKey>>("GET", `/api/v1/api-keys?limit=${limit}&offset=${offset}`),
+  createApiKey: (b: { name: string; role: string; expires_days?: number }) =>
+    request<ApiKey>("POST", "/api/v1/api-keys", b),
+  revokeApiKey: (id: string) => request<void>("DELETE", `/api/v1/api-keys/${id}`),
+
+  listDefinitions: (workflowId: string | null, limit = 50, offset = 0) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (workflowId) q.set("workflow_id", workflowId);
+    return request<Paged<Definition>>("GET", `/api/v1/workflow-definitions?${q}`);
+  },
+  getDefinition: (id: string) => request<Definition>("GET", `/api/v1/workflow-definitions/${id}`),
+  createDefinition: (b: unknown) => request<Definition>("POST", "/api/v1/workflow-definitions", b),
+
+  listRuns: (status: string | null, workflowId: string | null, limit = 50, offset = 0) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (status) q.set("status", status);
+    if (workflowId) q.set("workflow_id", workflowId);
+    return request<Paged<Run>>("GET", `/api/v1/runs?${q}`);
+  },
+  getRun: (id: string) => request<Run>("GET", `/api/v1/runs/${id}`),
+  startRun: (b: { workflow_id: string; version?: number; input?: Record<string, unknown>; idempotency_key?: string }) =>
+    request<Run>("POST", "/api/v1/runs", b),
+  cancelRun: (id: string) => request<Run>("POST", `/api/v1/runs/${id}/cancel`),
+  retryRun: (id: string) => request<Run>("POST", `/api/v1/runs/${id}/retry`),
+  runEvents: (id: string, limit = 100, offset = 0) =>
+    request<Paged<RunEvent>>("GET", `/api/v1/runs/${id}/events?limit=${limit}&offset=${offset}`),
+
+  listWorkers: (limit = 50, offset = 0) =>
+    request<Paged<Worker>>("GET", `/api/v1/workers?limit=${limit}&offset=${offset}`),
+  queueHealth: () => request<QueueHealth>("GET", "/api/v1/queue/health"),
+  deadLetter: (limit = 50, offset = 0) =>
+    request<Paged<import("./types").Activity>>("GET", `/api/v1/queue/dead-letter?limit=${limit}&offset=${offset}`),
+  usage: () => request<Usage>("GET", "/api/v1/tenants/me/usage"),
+  outbox: (status: string | null, limit = 50, offset = 0) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (status) q.set("status", status);
+    return request<Paged<OutboxRow>>("GET", `/api/v1/outbox?${q}`);
+  },
+  settings: () => request<Record<string, unknown>>("GET", "/api/v1/settings"),
+  metrics: () => request<Record<string, unknown>>("GET", "/api/v1/metrics"),
+};

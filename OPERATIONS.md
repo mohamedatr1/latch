@@ -1,0 +1,115 @@
+# Latch Operations
+
+## Installation
+
+### Docker Compose (recommended for evaluation/small production)
+
+```bash
+cp .env.example .env        # set LATCH_DB_PASSWORD to a long random value
+docker compose up --build -d
+docker compose run --rm api latch-migrate
+```
+
+API on `:8000`, web UI on `:5173`, PostgreSQL on `:5432` (internal in
+production deployments — remove the host port mapping if you colocate).
+
+### Native (Linux production pattern)
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install .
+export DATABASE_URL=postgresql+psycopg://user:pw@db-host:5432/latch
+alembic upgrade head
+latch-server     # uvicorn, port $LATCH_PORT
+latch-worker     # register custom handlers via LATCH_HANDLERS=module:dict
+```
+
+Run API and workers under your supervisor/systemd with graceful restarts;
+workers drain in-flight tasks briefly, then stop claiming.
+
+## First run
+
+1. Open the web UI → “First-run setup”: create the first tenant + admin
+   (only possible while no tenant exists).
+2. Or via API: `POST /api/v1/auth/bootstrap`.
+3. Create an API key for automation (Credentials page or `latch keys create`).
+
+## Configuration
+
+All settings are environment variables (see `.env.example`): database URL,
+host/port, CORS origins, lease/heartbeat/claim/reconcile intervals, worker
+concurrency, per-tenant concurrency cap, session TTL, rate limit, payload
+cap, worker staleness window. The Settings page shows effective non-secret
+values.
+
+## Migrations
+
+`alembic upgrade head` from a clean database creates the full schema.
+Deploy order: migrate first, then roll API/workers. Downgrade with
+`alembic downgrade base` (destructive — back up first).
+
+## Backup & restore
+
+```bash
+pg_dump -Fc -f latch.backup "$DATABASE_URL"        # or latch_restore via scripts/
+createdb latch_restored
+pg_restore -d latch_restored latch.backup
+```
+
+`scripts/backup_restore_test.py` automates dump→restore→row-count
+verification. Test restores regularly; an untested backup is not a backup.
+
+## Recovery scenarios
+
+- **Worker killed mid-activity:** lease expires (default 30s), reconciler
+  reschedules (RETRYING with backoff) or dead-letters when attempts are
+  exhausted. Stale workers are fenced out by token checks.
+- **API restart:** stateless; sessions/keys are DB-backed.
+- **PostgreSQL briefly unavailable:** API returns 503 (`/health/ready`);
+  workers log claim/heartbeat failures and keep retrying.
+- **Run deadline exceeded:** reconciler marks the run TIMED_OUT.
+- **Poison activity:** ends in DEAD_LETTER after `max_attempts`; inspect in
+  the Dead-letter page, fix the cause, then retry the run.
+
+## Scaling
+
+- Scale workers horizontally (stateless; SKIP LOCKED claiming prevents
+  double-claims). Bound per-process concurrency with
+  `LATCH_WORKER_CONCURRENCY`; optionally cap per tenant with
+  `LATCH_PER_TENANT_CONCURRENCY`.
+- Scale the API behind a load balancer; note rate limiting is per-process —
+  enforce global limits at the proxy.
+- PostgreSQL is the bottleneck to watch: index health is covered by the
+  claim/tenant/status indexes; watch `pg_stat_activity` and queue age
+  (`GET /api/v1/queue/health`).
+
+## Monitoring
+
+- Health: `/health/live`, `/health/ready`.
+- Metrics: `GET /api/v1/metrics` (tenant-scoped JSON), queue health endpoint,
+  workers heartbeat staleness.
+- Logs: structured JSON on stdout with `correlation_id`; ship to your log
+  platform. Sensitive keys are redacted.
+- Retention: periodically archive/purge old `execution_events` and completed
+  runs per your policy (no automatic purge is performed by default).
+
+## Production deployment checklist
+
+- TLS termination + HSTS at the reverse proxy; restrict DB network access.
+- Strong `LATCH_DB_PASSWORD`/managed secrets; rotate API keys periodically.
+- Backups enabled **and restore-tested**; WAL archiving for point-in-time
+  recovery if required.
+- Alert on: ready-queue age, dead-letter growth, stale workers, DB
+  connections, 5xx rate.
+- Resource limits: payload cap, rate limits, worker concurrency set
+  deliberately for your PostgreSQL sizing.
+
+## Troubleshooting
+
+| Symptom | Likely cause / check |
+|---|---|
+| Activities stuck READY | No worker online for the tenant (`/workers`), or per-tenant cap reached |
+| Run WAITING | All remaining activities are RETRYING (backoff) — check `next_attempt_at` |
+| Repeated attempts | Handler raises transient errors; inspect run events/errors |
+| 401 everywhere | Expired/revoked token or key; check `expires_at`/`revoked_at` |
+| Web UI login fails (network) | `VITE_API_URL` mismatch or CORS (`LATCH_CORS_ORIGINS`) |
+| Workers “stale” | Heartbeat blocked (DB unreachable) or process hung |
