@@ -13,3 +13,5 @@ web/dist/
 dist/
 *.egg-info/
 build/
+
+*.tsbuildinfo
