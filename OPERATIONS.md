@@ -172,6 +172,26 @@ Runs parked on `wait_signal` appear under **Approvals** (with a nav badge
 count). Approve/reject delivers the signal payload
 (`{"decision": "approved"|"rejected"}`) to that activity.
 
+## Calling external APIs from activities
+
+Handlers are async Python functions registered in your worker code
+(`examples/sample_worker.py`, `examples/ecommerce_fulfilment.py`). Any
+library your worker can import works — `httpx`, a vendor SDK, `boto3`,
+`grpc`, a database driver, etc. Patterns that keep retries safe:
+
+| Concern | Pattern |
+|---|---|
+| Provider supports idempotency keys (Stripe, many payment APIs) | Send a stable key derived from the run/activity, e.g. `f"{ctx.run_id}:{ctx.activity_id}"`, on every attempt |
+| Provider has no idempotency support | Check-before-effect inside the handler (lookup by your order/entity id), or record intent in your own DB in the same handler before calling out |
+| Provider 4xx (validation, declined card, not found) | Raise `PermanentError` — no retry, run fails with the reason |
+| Provider 429/5xx or network errors | Raise `TransientError` — retries with backoff+jitter up to `max_attempts`, then dead-letter |
+| Slow providers | Set the activity `timeout_seconds`; the handler is cancelled at the deadline and the attempt counts as a (retryable) timeout |
+| Credentials | Worker environment variables only — never workflow inputs, never logged (log redaction covers key-shaped fields) |
+| Receivers of your webhooks (outbox) | Verify `X-Latch-Signature` HMAC when a secret is configured; deduplicate events (at-least-once delivery) |
+
+Reference clients with exactly this error mapping live in
+`examples/integrations.py` and are unit-tested (`tests/unit/test_integrations.py`).
+
 ## Monitoring
 
 - Health: `/health/live`, `/health/ready`.

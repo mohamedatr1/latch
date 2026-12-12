@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 20:32 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 20:42 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -879,6 +879,23 @@ the control plane. There is no Redis, Kafka, or extra infrastructure.
 | SDK | `latch_sdk.LatchClient` | Synchronous typed HTTP client |
 | CLI | `latch` (`latch.cli`) | Operator commands with `--json` output |
 | Web UI | `web/` | React/TypeScript operations interface |
+
+## Integrations: works with *any* external API
+
+Latch is provider-agnostic. Activity handlers are ordinary async Python
+functions running in your workers; a handler can call **any** external
+system — REST/GraphQL/gRPC APIs via `httpx`, official SDKs (Stripe, AWS,
+Google, …), message queues, other databases, or subprocesses. The engine
+only imposes: the handler's async timeout (`timeout_seconds`), retry
+classification (`TransientError` vs `PermanentError`), and output size caps.
+Secrets belong in the worker's environment, never in workflow inputs.
+
+The shipped `StripePaymentClient` / `WarehouseClient` / `CarrierClient`
+(`examples/integrations.py`) are *reference implementations* of that pattern
+for three common commerce APIs — swap them for any other provider client;
+the workflow definition, retries, leases, and fencing are unchanged.
+Outbound event delivery is likewise generic: the outbox posts to any
+configured HTTP webhook, Slack incoming webhook, or SMTP mailbox.
 
 ## Execution semantics (honest guarantees)
 
@@ -2078,6 +2095,26 @@ Runs parked on `wait_signal` appear under **Approvals** (with a nav badge
 count). Approve/reject delivers the signal payload
 (`{"decision": "approved"|"rejected"}`) to that activity.
 
+## Calling external APIs from activities
+
+Handlers are async Python functions registered in your worker code
+(`examples/sample_worker.py`, `examples/ecommerce_fulfilment.py`). Any
+library your worker can import works — `httpx`, a vendor SDK, `boto3`,
+`grpc`, a database driver, etc. Patterns that keep retries safe:
+
+| Concern | Pattern |
+|---|---|
+| Provider supports idempotency keys (Stripe, many payment APIs) | Send a stable key derived from the run/activity, e.g. `f"{ctx.run_id}:{ctx.activity_id}"`, on every attempt |
+| Provider has no idempotency support | Check-before-effect inside the handler (lookup by your order/entity id), or record intent in your own DB in the same handler before calling out |
+| Provider 4xx (validation, declined card, not found) | Raise `PermanentError` — no retry, run fails with the reason |
+| Provider 429/5xx or network errors | Raise `TransientError` — retries with backoff+jitter up to `max_attempts`, then dead-letter |
+| Slow providers | Set the activity `timeout_seconds`; the handler is cancelled at the deadline and the attempt counts as a (retryable) timeout |
+| Credentials | Worker environment variables only — never workflow inputs, never logged (log redaction covers key-shaped fields) |
+| Receivers of your webhooks (outbox) | Verify `X-Latch-Signature` HMAC when a secret is configured; deduplicate events (at-least-once delivery) |
+
+Reference clients with exactly this error mapping live in
+`examples/integrations.py` and are unit-tested (`tests/unit/test_integrations.py`).
+
 ## Monitoring
 
 - Health: `/health/live`, `/health/ready`.
@@ -2195,15 +2232,15 @@ document is locally reproducible.
 | 6 | CLI | VERIFIED — exercised live: health/runs/queue/workers/diagnostics/get, `--json` before/after subcommand |
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
-| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 59 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
-| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (33 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
+| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 90 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
+| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (90 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **89 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **90 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
-- `scripts/browser_e2e.py` → **passed** (5/5 UI steps, screenshot in `.local/`)
+- `scripts/browser_e2e.py` → **passed** (8/8 UI steps incl. canvas drag/connect, screenshot in `.local/`)
 - `scripts/failure_injection.py` → recovered, attempt 2, fencing increased
 - `scripts/backup_restore_test.py` → PASS on seeded data
 - `scripts/load_test.py --runs 100 --activities 3 --workers 4` → 100/100 completed
@@ -2362,7 +2399,14 @@ and operate everything from the web UI, REST API, Python SDK, or CLI.
 Also included: cron **schedules**, **signals** (park a run until an external
 event arrives), transactional **outbox with signed webhook delivery**,
 multi-instance **database-backed rate limiting**, Prometheus `/metrics`,
-retention cleanup, and self-service password change.
+retention cleanup, self-service password change + TOTP MFA + OIDC SSO,
+per-tenant quotas, and super-admin tenant management.
+
+**Works with any API, not just the example providers.** Activity handlers
+are your own async Python code running in workers — call REST/GraphQL/gRPC
+endpoints, vendor SDKs (Stripe, AWS, …), queues, or databases from them;
+Latch supplies the durable scheduling, retries, timeouts, and fencing
+around those calls (see `OPERATIONS.md` → “Calling external APIs”).
 
 ### Real-world example
 

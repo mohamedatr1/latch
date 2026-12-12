@@ -20,6 +20,23 @@ the control plane. There is no Redis, Kafka, or extra infrastructure.
 | CLI | `latch` (`latch.cli`) | Operator commands with `--json` output |
 | Web UI | `web/` | React/TypeScript operations interface |
 
+## Integrations: works with *any* external API
+
+Latch is provider-agnostic. Activity handlers are ordinary async Python
+functions running in your workers; a handler can call **any** external
+system — REST/GraphQL/gRPC APIs via `httpx`, official SDKs (Stripe, AWS,
+Google, …), message queues, other databases, or subprocesses. The engine
+only imposes: the handler's async timeout (`timeout_seconds`), retry
+classification (`TransientError` vs `PermanentError`), and output size caps.
+Secrets belong in the worker's environment, never in workflow inputs.
+
+The shipped `StripePaymentClient` / `WarehouseClient` / `CarrierClient`
+(`examples/integrations.py`) are *reference implementations* of that pattern
+for three common commerce APIs — swap them for any other provider client;
+the workflow definition, retries, leases, and fencing are unchanged.
+Outbound event delivery is likewise generic: the outbox posts to any
+configured HTTP webhook, Slack incoming webhook, or SMTP mailbox.
+
 ## Execution semantics (honest guarantees)
 
 - **At-least-once task delivery.** An activity may execute more than once

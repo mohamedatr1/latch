@@ -42,7 +42,14 @@ and operate everything from the web UI, REST API, Python SDK, or CLI.
 Also included: cron **schedules**, **signals** (park a run until an external
 event arrives), transactional **outbox with signed webhook delivery**,
 multi-instance **database-backed rate limiting**, Prometheus `/metrics`,
-retention cleanup, and self-service password change.
+retention cleanup, self-service password change + TOTP MFA + OIDC SSO,
+per-tenant quotas, and super-admin tenant management.
+
+**Works with any API, not just the example providers.** Activity handlers
+are your own async Python code running in workers — call REST/GraphQL/gRPC
+endpoints, vendor SDKs (Stripe, AWS, …), queues, or databases from them;
+Latch supplies the durable scheduling, retries, timeouts, and fencing
+around those calls (see `OPERATIONS.md` → “Calling external APIs”).
 
 ### Real-world example
 
