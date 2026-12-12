@@ -13,7 +13,11 @@ import type {
   Worker,
 } from "./types";
 
-const BASE: string = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8000";
+const ENV_BASE: string =
+  (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8000";
+// Use the page's own hostname for the API origin so the session cookie is
+// same-site (localhost page -> localhost API, 127.0.0.1 page -> 127.0.0.1 API).
+const BASE: string = ENV_BASE.replace("://localhost", `://${window.location.hostname}`);
 
 /**
  * Browser authentication is cookie-based: the server sets an HttpOnly
