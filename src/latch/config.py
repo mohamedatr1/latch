@@ -72,6 +72,22 @@ class Settings:
     frontend_url: str = field(
         default_factory=lambda: os.environ.get("LATCH_FRONTEND_URL", "http://localhost:4173")
     )
+    # Browser cookie hardening. Secure defaults to True in production,
+    # False for plain-HTTP local development unless explicitly set.
+    cookie_secure: bool = field(
+        default_factory=lambda: (
+            os.environ.get("LATCH_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+            if os.environ.get("LATCH_COOKIE_SECURE")
+            else os.environ.get("LATCH_ENVIRONMENT", "development") == "production"
+        )
+    )
+    cookie_samesite: str = field(
+        default_factory=lambda: os.environ.get("LATCH_COOKIE_SAMESITE", "lax").lower()
+    )
+    webhook_allow_private: bool = field(
+        default_factory=lambda: os.environ.get("LATCH_WEBHOOK_ALLOW_PRIVATE", "").lower()
+        in ("1", "true", "yes")
+    )
     # MFA (TOTP) secret encryption key (Fernet key). Unset = MFA setup disabled.
     totp_encryption_configured: bool = field(
         default_factory=lambda: bool(os.environ.get("LATCH_TOTP_ENCRYPTION_KEY"))

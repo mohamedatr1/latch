@@ -30,11 +30,18 @@ class LatchClient:
         api_key: str | None = None,
         token: str | None = None,
         timeout: float = 30.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.2,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff = retry_backoff_seconds
         secret = api_key or token
         headers = {"Authorization": f"Bearer {secret}"} if secret else {}
-        self._http = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
+        self._http = httpx.Client(
+            base_url=self.base_url, headers=headers, timeout=timeout, transport=transport
+        )
 
     def close(self) -> None:
         self._http.close()
@@ -47,7 +54,27 @@ class LatchClient:
 
     # -- plumbing ---------------------------------------------------------
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        resp = self._http.request(method, path, **kwargs)
+        # Retry transient failures (network errors, 5xx) with backoff.
+        # 4xx responses are never retried (client errors are deterministic).
+        import time
+
+        last_exc: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                resp = self._http.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt >= self._max_retries:
+                    raise
+                time.sleep(self._retry_backoff * (2**attempt))
+                continue
+            if resp.status_code >= 500 and attempt < self._max_retries:
+                time.sleep(self._retry_backoff * (2**attempt))
+                continue
+            break
+        else:  # pragma: no cover - loop always breaks or raises
+            raise last_exc  # type: ignore[misc]
+        assert resp is not None
         if resp.status_code == 204:
             return None
         try:

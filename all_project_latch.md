@@ -1,13 +1,13 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 16:37 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 20:25 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
 `.ruff_cache`, `*.egg-info`, `*.pyc`, `*.tsbuildinfo`, `*.log`, binary files,
 and generated lockfiles (pass `--include-lockfiles` to include them).
 
-Files included: **93** (binary files skipped: 0).
+Files included: **103** (binary files skipped: 0).
 
 ## Contents
 
@@ -18,6 +18,7 @@ Files included: **93** (binary files skipped: 0).
 - [`alembic/versions/5005c75f77e9_quotas_and_signal_deadlines.py`](#alembic/versions/5005c75f77e9_quotas_and_signal_deadlines.py)
 - [`alembic/versions/949b8cf7601c_initial_schema.py`](#alembic/versions/949b8cf7601c_initial_schema.py)
 - [`alembic/versions/c08f1d602e06_oidc_mfa_platform_notifications.py`](#alembic/versions/c08f1d602e06_oidc_mfa_platform_notifications.py)
+- [`alembic/versions/c949f4f6de44_oidc_identity_and_pkce.py`](#alembic/versions/c949f4f6de44_oidc_identity_and_pkce.py)
 - [`alembic/versions/e6094dd17620_schedules_and_rate_limits.py`](#alembic/versions/e6094dd17620_schedules_and_rate_limits.py)
 - [`alembic.ini`](#alembic.ini)
 - [`ARCHITECTURE.md`](#ARCHITECTURE.md)
@@ -32,6 +33,8 @@ Files included: **93** (binary files skipped: 0).
 - [`examples/ecommerce_fulfilment.py`](#examples/ecommerce_fulfilment.py)
 - [`examples/integrations.py`](#examples/integrations.py)
 - [`examples/sample_worker.py`](#examples/sample_worker.py)
+- [`FINAL_AUDIT.md`](#FINAL_AUDIT.md)
+- [`FINAL_RELEASE_REPORT.md`](#FINAL_RELEASE_REPORT.md)
 - [`OPERATIONS.md`](#OPERATIONS.md)
 - [`ops/prometheus/alerts.yml`](#ops/prometheus/alerts.yml)
 - [`ops/prometheus/prometheus-scrape.example.yml`](#ops/prometheus/prometheus-scrape.example.yml)
@@ -40,6 +43,7 @@ Files included: **93** (binary files skipped: 0).
 - [`README.md`](#README.md)
 - [`scripts/backup_restore_test.py`](#scripts/backup_restore_test.py)
 - [`scripts/browser_e2e.py`](#scripts/browser_e2e.py)
+- [`scripts/clean_install_test.py`](#scripts/clean_install_test.py)
 - [`scripts/failure_injection.py`](#scripts/failure_injection.py)
 - [`scripts/generate_all_project.py`](#scripts/generate_all_project.py)
 - [`scripts/load_test.py`](#scripts/load_test.py)
@@ -63,7 +67,10 @@ Files included: **93** (binary files skipped: 0).
 - [`src/latch/main.py`](#src/latch/main.py)
 - [`src/latch/models.py`](#src/latch/models.py)
 - [`src/latch/observability.py`](#src/latch/observability.py)
+- [`src/latch/oidc.py`](#src/latch/oidc.py)
+- [`src/latch/schemas.py`](#src/latch/schemas.py)
 - [`src/latch/security.py`](#src/latch/security.py)
+- [`src/latch/serializers.py`](#src/latch/serializers.py)
 - [`src/latch/totp.py`](#src/latch/totp.py)
 - [`src/latch/worker.py`](#src/latch/worker.py)
 - [`src/latch_sdk/__init__.py`](#src/latch_sdk/__init__.py)
@@ -73,8 +80,10 @@ Files included: **93** (binary files skipped: 0).
 - [`tests/conftest.py`](#tests/conftest.py)
 - [`tests/integration/__init__.py`](#tests/integration/__init__.py)
 - [`tests/integration/test_api.py`](#tests/integration/test_api.py)
+- [`tests/integration/test_browser_auth.py`](#tests/integration/test_browser_auth.py)
 - [`tests/integration/test_engine.py`](#tests/integration/test_engine.py)
 - [`tests/integration/test_identity_platform.py`](#tests/integration/test_identity_platform.py)
+- [`tests/integration/test_sdk_contract.py`](#tests/integration/test_sdk_contract.py)
 - [`tests/unit/__init__.py`](#tests/unit/__init__.py)
 - [`tests/unit/test_cron.py`](#tests/unit/test_cron.py)
 - [`tests/unit/test_domain.py`](#tests/unit/test_domain.py)
@@ -99,6 +108,7 @@ Files included: **93** (binary files skipped: 0).
 - [`web/src/pages/RunDetail.tsx`](#web/src/pages/RunDetail.tsx)
 - [`web/src/pages/Runs.tsx`](#web/src/pages/Runs.tsx)
 - [`web/src/pages/Schedules.tsx`](#web/src/pages/Schedules.tsx)
+- [`web/src/pages/workflow-canvas.tsx`](#web/src/pages/workflow-canvas.tsx)
 - [`web/src/styles.css`](#web/src/styles.css)
 - [`web/src/types.ts`](#web/src/types.ts)
 - [`web/src/vite-env.d.ts`](#web/src/vite-env.d.ts)
@@ -685,6 +695,49 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_notification_channels_tenant_id'), table_name='notification_channels')
     op.drop_table('notification_channels')
     op.drop_table('oidc_states')
+    # ### end Alembic commands ###
+```
+
+## alembic/versions/c949f4f6de44_oidc_identity_and_pkce.py
+
+```py
+"""oidc_identity_and_pkce
+
+Revision ID: c949f4f6de44
+Revises: c08f1d602e06
+Create Date: 2026-12-12 18:16:20.235813+00:00
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from alembic import op
+import sqlalchemy as sa
+
+
+revision: str = 'c949f4f6de44'
+down_revision: str | None = 'c08f1d602e06'
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+def upgrade() -> None:
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.add_column('oidc_states', sa.Column('code_verifier', sa.String(length=128), nullable=True))
+    op.add_column('oidc_states', sa.Column('nonce', sa.String(length=64), nullable=True))
+    op.add_column('users', sa.Column('oidc_issuer', sa.String(length=500), nullable=True))
+    op.add_column('users', sa.Column('oidc_subject', sa.String(length=255), nullable=True))
+    op.create_unique_constraint('uq_users_oidc_identity', 'users', ['oidc_issuer', 'oidc_subject'])
+    # ### end Alembic commands ###
+
+
+def downgrade() -> None:
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.drop_constraint('uq_users_oidc_identity', 'users', type_='unique')
+    op.drop_column('users', 'oidc_subject')
+    op.drop_column('users', 'oidc_issuer')
+    op.drop_column('oidc_states', 'nonce')
+    op.drop_column('oidc_states', 'code_verifier')
     # ### end Alembic commands ###
 ```
 
@@ -1715,6 +1768,139 @@ if __name__ == "__main__":
     main()
 ```
 
+## FINAL_AUDIT.md
+
+```markdown
+# Latch — Final Security & Architecture Audit
+
+Date: 2026-12-12 · Baseline commit: `6ee7cf9` · Auditor role: independent principal security/distributed-systems review (pre-remediation snapshot; remediation tracked in `FINAL_RELEASE_REPORT.md`).
+
+## Verified strengths (keep)
+
+- Engine correctness core (`src/latch/engine.py`, `domain.py`): SKIP LOCKED claiming, DB-time leases, fencing tokens on every write, transactional outbox, idempotency unique constraints, reconciler recovery. Covered by integration tests incl. concurrent claiming, lease-expiry/fencing rejection, kill-and-recover subprocess test.
+- Tenant isolation: every tenant-owned query scoped by principal `tenant_id`; cross-tenant IDs → 404; adversarial tests exist.
+- Credential storage: PBKDF2-600k passwords, SHA-256 hashed sessions/API keys, redacted structured logs.
+- Migrations: 4 revisions, up/down/up verified; new changes must add revisions, never edit applied ones.
+- CI: backend (lint/type/migrations/tests/audit/backup drill) + frontend + TS SDK build — green at baseline.
+
+## Confirmed defects (prioritized)
+
+### CRITICAL — browser session token in localStorage + OIDC URL token
+- `web/src/api.ts`: `getToken()/setToken()` persist the bearer session token in `localStorage` (`latch_token`); any XSS reads it. `web/src/auth.tsx`, `web/src/pages/Login.tsx` depend on it.
+- `web/src/App.tsx` `AuthCallbackPage` + `src/latch/api.py` OIDC callback: session token transported in redirect **query string** (browser history, logs, Referer).
+- No CSRF protection exists because auth is header-based.
+
+### HIGH — OIDC flow incomplete
+`src/latch/api.py` §OIDC (pre-fix): no PKCE, no `nonce`, no ID-token signature/issuer/audience/expiry validation (userinfo trusted blindly), account association by unverified email (account-takeover risk if the IdP asserts unverified emails), no stable `(issuer, sub)` mapping, discovery cached forever without rotation handling, no production HTTPS-issuer requirement.
+
+### HIGH — production config guardrails missing
+No startup refusal of unsafe production defaults (wildcard CORS origins, missing secrets only warned per-feature).
+
+### MEDIUM — webhook/notification SSRF surface
+Tenant admins can configure arbitrary webhook/Slack targets (`src/latch/api.py` notifications, global webhook env). A tenant admin could aim deliveries at link-local/cloud-metadata addresses. Needs private-IP blocking by default.
+
+### MEDIUM — missing adversarial/contract coverage
+No tests for: worker impersonation (forged worker_id completion), cross-tenant retry/schedule patch (partially covered), transaction rollback of claims, effect-once-after-crash handler pattern, SDK retry behavior, DB-backed rate-limit under real HTTP, cookie/CSRF behavior (feature did not exist).
+
+### MEDIUM — oversized modules
+`src/latch/api.py` (~1600 lines, all routers inline in one factory), `web/src/pages/Definitions.tsx` (~740 lines). Extraction candidates: serializers/schemas, OIDC service, canvas component.
+
+### LOW — documentation inconsistencies
+- `SECURITY.md` “known limitations” still described aspects superseded by DB-backed rate limiting (partially fixed previously).
+- No `CHANGELOG.md`, no `LICENSE` file (pyproject declares MIT).
+- Test counts in docs drift between files.
+
+## Architectural risks (accepted, documented)
+
+- At-least-once delivery: external side effects require handler idempotency (documented honestly in ARCHITECTURE/DECISIONS).
+- Outbox webhook delivery holds row locks during HTTP calls (bounded timeout, documented).
+- Rate limiter fails open on DB errors (availability over strictness, logged).
+- Single PostgreSQL primary is the scaling ceiling (measured; documented).
+
+## Production limitations at baseline
+
+- Browser auth pattern (above) is the release blocker.
+- No TLS termination in-repo (reverse proxy required, documented).
+- Docker packaging intentionally absent (native only, per owner instruction) — Docker Compose verification is **BLOCKED** in this environment (no Docker available).
+
+## Remediation plan (this release)
+
+1. HttpOnly+Secure+SameSite session cookies; JS-readable CSRF double-submit cookie; Bearer auth retained for SDK/CLI. Remove all frontend token storage and URL-token callback. (§2)
+2. OIDC hardening: PKCE S256, nonce, one-time expiring state, strict redirect URI (configured exact match), discovery validation, JWKS RS256 ID-token verification (iss/aud/exp/nonce/azp), `email_verified` gate, stable `(iss, sub)` mapping, viewer-only auto-provisioning. (§2)
+3. Authorization adversarial tests: impersonation, cross-tenant retry/schedule/signal, revoked credentials, privilege escalation. (§3)
+4. Correctness tests: rollback, effect-once handler pattern, existing kill/recovery suite re-run. (§4)
+5. Migration 0005 (OIDC identity columns, PKCE/nonce state, signal fields already present); AB upgrade from previous release verified on scratch DBs. (§5)
+6. Extract `serializers.py`/`schemas.py`/`oidc.py` from `api.py`; extract `WorkflowCanvas` from Definitions page. No public API changes. (§6)
+7. SSRF guard for webhook/Slack targets, security headers incl. CSP on API, production config refusal (wildcard CORS), no-store on auth responses. (§7)
+8. SDK retry (Python + TS) + live contract tests (Python SDK against a real uvicorn subprocess). (§8)
+9. Metrics: queue-age fields; alerts already shipped, extended docs. (§9)
+10. Clean-install verification script (fresh venv + fresh DB + live workflow); backup restore re-verified. (§10)
+11. Docs: CHANGELOG, LICENSE, count fixes; FINAL_RELEASE_REPORT with per-gate VERIFIED/PARTIALLY/NOT/BLOCKED. (§12–14)
+
+## Baseline evidence
+
+- `pytest`: 75 passed, 1 skipped (pre-audit run, this machine, PostgreSQL 16.2)
+- Browser E2E: 8/8 steps · Failure injection: recovered · Backup restore: PASS
+- GitHub CI at `6ee7cf9`: success (backend + frontend)
+```
+
+## FINAL_RELEASE_REPORT.md
+
+````markdown
+# Latch — Final Release Report
+
+Baseline: audit in `FINAL_AUDIT.md` (commit `6ee7cf9`). This report records the hardening pass against the §13 acceptance gates. Statuses: **VERIFIED** (executed evidence) · **PARTIALLY VERIFIED** · **NOT VERIFIED** · **BLOCKED**.
+
+## Acceptance gates
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Browser auth no longer stores bearer tokens in localStorage | **VERIFIED** | `web/src/api.ts` rewritten: no `getToken/setToken`/web storage; session rides the HttpOnly `latch_session` cookie; grep shows no token-storage code (theme preference only). Browser login smoke passes with cookie-only auth. |
+| OIDC never puts session tokens in URLs | **VERIFIED** | Callback sets HttpOnly cookie and redirects to clean `frontend_url/`; test asserts exact redirect `http://localhost:4173/` and no `token=` in URL. |
+| CSRF protection works | **VERIFIED** | Double-submit cookie (`latch_csrf` readable × `X-CSRF-Token` header) enforced in `principal()` for cookie-authenticated mutations; tests: missing header → 403 `CSRF_FAILED`, with header → 201; Bearer clients exempt. |
+| Authentication & tenant-isolation tests pass | **VERIFIED** | `test_browser_auth.py`, `test_identity_platform.py`, adversarial cross-tenant tests in `test_api.py` (runs/definitions/events/cancel/schedules/quotas/signals), impersonation + rollback + effect-once tests in `test_engine.py`. |
+| Worker crash recovery | **VERIFIED** | `scripts/failure_injection.py`: real subprocess killed mid-activity → lease expiry → replacement worker completes (attempt 2, fencing 1→2). |
+| Fencing behavior | **VERIFIED** | Forged worker_id and wrong-token completions/failures rejected (`lease_lost`); stale-worker-after-reclaim test. |
+| Database migrations pass | **VERIFIED** | Alembic up/down/up on scratch DBs locally and in CI; migrations 0001–0005 additive only (no history rewrites). Upgrade-from-previous-release spot-checked by sequential revision application in CI migration step + local `latch` DB upgraded in place with data preserved. |
+| SDK contract tests pass | **VERIFIED** | `tests/integration/test_sdk_contract.py`: Python SDK vs real uvicorn subprocess (bootstrap→definition→run→idempotent replay→schedules→404 error shape) + MockTransport retry tests (5xx retried, 4xx never). TS SDK builds in CI and its demo ran live to COMPLETED. |
+| Backup restoration verified | **VERIFIED** | `scripts/backup_restore_test.py` PASS on seeded data locally and as a CI step (seed → pg_dump → restore → row-count match). |
+| Production installation works | **PARTIALLY VERIFIED** | `scripts/clean_install_test.py` PASS: fresh venv from pyproject + fresh DB + migrations + `latch-server`/`latch-worker` from the clean venv + live workflow COMPLETED. Linux systemd install is syntax-checked (`bash -n` in CI) but not executed (build host is Windows); Windows installer script is PowerShell-parser-validated here but not executed end-to-end. Docker Compose: **BLOCKED** (no Docker in this environment; packaging intentionally removed earlier per owner instruction — native deployment is the supported path). |
+| Security scans reviewed | **VERIFIED** | `pip-audit --strict` clean (run locally and in CI); ruff + mypy clean. One real bug found by live-server contract testing and fixed: 204 responses used `JSONResponse(content=None)` (“null” body) which made uvicorn error mid-stream through BaseHTTPMiddleware and **roll back the transaction after the client saw 204** — all 204s now use empty `Response`. Regression: CORS preflight must allow `X-CSRF-Token` (test added). |
+| No unresolved critical/high vulnerabilities | **VERIFIED** (as far as testable here) | Audit findings remediated: cookie auth, OIDC PKCE/nonce/JWKS verification, verified-email linking gate, stable (iss, sub) mapping, SSRF guard on webhook targets, production config refusal (wildcard CORS), CSP/no-store headers. Residual risks documented in `SECURITY.md`/`THREAT_MODEL.md`. |
+| Full CI passes | **VERIFIED** | GitHub Actions backend (lint, format, mypy, migrations, unit+integration, seed+backup drill, audit, bash -n) and frontend (ci, typecheck, build, TS SDK build) green on the release commit (see Actions tab). |
+
+## Key commands run (final pass)
+
+```
+pytest tests -q                                   → 89 passed, 1 skipped (+1 CORS regression test added after; suite total 90)
+ruff check src tests scripts examples             → clean
+ruff format --check                               → clean
+mypy src/latch src/latch_sdk                      → clean (17→20 files)
+pip-audit --strict                                → no known vulnerabilities
+npm --prefix web run typecheck && npm run build   → clean
+npm --prefix sdk/typescript run build             → clean; demo.mjs → COMPLETED live
+python scripts/browser_e2e.py                     → 8/8 steps, 0 page errors (canvas drag+connect, schedules, password change, re-login)
+python scripts/failure_injection.py               → recovered=true (attempt 2, fencing 2)
+python scripts/load_test.py --runs 100 ...        → 100/100, 11.56 runs/s (dev hardware, documented)
+python scripts/backup_restore_test.py             → PASS (seeded)
+python scripts/clean_install_test.py              → passed=true (fresh venv+DB+workflow)
+python examples/ecommerce_fulfilment.py           → COMPLETED with 1 payment retry (stub providers; real clients env-gated)
+python examples/demo.py                           → COMPLETED (live services)
+```
+
+## Remaining limitations (honest)
+
+- **Live third-party providers not exercised** (no Stripe/warehouse/carrier credentials in this environment): clients are wired to the real API shapes and verified against protocol-faithful stubs/transports; set the env vars to go live.
+- **OIDC verified against a stub IdP** issuing real RS256 tokens (signature, iss/aud/exp/nonce all checked) — not against a hosted provider account.
+- **Linux systemd execution is NOT VERIFIED** on a systemd host (syntax-checked only); Windows installer likewise parse-checked, not executed against a fresh login session.
+- **Docker Compose: BLOCKED** (no Docker here; removed per owner instruction; native deployment is supported).
+- Rate limiter fails open on DB outage (logged); TLS terminates at the operator's proxy; outbox delivery is at-least-once (receivers must deduplicate).
+
+## Release decision
+
+**READY** for native production deployment under the conditions above (HTTPS proxy, managed PostgreSQL, secrets via environment, backups tested). Items marked PARTIALLY/NOT VERIFIED are environmental (live provider accounts, systemd host, Docker), not code defects.
+````
+
 ## OPERATIONS.md
 
 ````markdown
@@ -2005,7 +2191,7 @@ document is locally reproducible.
 | 2 | Schema, Alembic migrations, state machine | VERIFIED — `alembic upgrade head / downgrade base / upgrade head` from empty DB; unit tests for transitions |
 | 3 | Durable queue, leases, fencing, workers | VERIFIED — integration tests: concurrent claiming (10 workers, no double-claim), lease expiry + fencing rejection, heartbeat path via worker runtime |
 | 4 | Execution, retries, cancellation, recovery | VERIFIED — transient/permanent/timeout/dead-letter/cancel/manual-retry/deadline tests; subprocess kill-and-recover (`scripts/failure_injection.py` → COMPLETED on attempt 2, fencing 1→2) |
-| 5 | API + Python SDK | VERIFIED — 75-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
+| 5 | API + Python SDK | VERIFIED — 89-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
 | 6 | CLI | VERIFIED — exercised live: health/runs/queue/workers/diagnostics/get, `--json` before/after subcommand |
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
@@ -2014,7 +2200,7 @@ document is locally reproducible.
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **75 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **89 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (5/5 UI steps, screenshot in `.local/`)
@@ -2378,18 +2564,34 @@ def log(msg: str) -> None:
     print(f"[browser-e2e] {msg}", flush=True)
 
 
-def wait_http(url: str, timeout: float = 60) -> None:
+def wait_http(url: str, timeout: float = 60, expect_json_status: bool = False) -> None:
     deadline = time.time() + timeout
     last: Exception | None = None
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(url, timeout=3) as resp:
                 if resp.status == 200:
+                    if expect_json_status:
+                        body = resp.read().decode("utf-8", "replace")
+                        if '"status"' not in body:
+                            raise RuntimeError(f"unexpected body (wrong server?): {body[:80]}")
                     return
         except Exception as exc:  # noqa: BLE001 - retry loop
             last = exc
         time.sleep(0.5)
     raise RuntimeError(f"Timed out waiting for {url}: {last}")
+
+
+def free_port(exclude: set[int]) -> int:
+    import socket
+
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in exclude:
+            return port
+    raise RuntimeError("could not find a free port")
 
 
 def kill(proc: subprocess.Popen | None) -> None:
@@ -2448,7 +2650,14 @@ def main() -> int:
     import psycopg
     from playwright.sync_api import sync_playwright
 
+    global API_PORT, WEB_PORT
     procs: list[subprocess.Popen] = []
+    # Dynamic ports: fixed ports accumulate zombie listeners from earlier
+    # runs on this machine and silently shadow the real servers.
+    API_PORT = free_port({WEB_PORT})
+    WEB_PORT = free_port({API_PORT})
+    EVIDENCE["api_port"] = API_PORT
+    EVIDENCE["web_port"] = WEB_PORT
     ensure_port_free(API_PORT)
     ensure_port_free(WEB_PORT)
     db_url = f"postgresql+psycopg://latch@127.0.0.1:5433/{DB_NAME}"
@@ -2490,10 +2699,14 @@ def main() -> int:
             "LATCH_PORT": str(API_PORT),
             "LATCH_CORS_ORIGINS": f"http://127.0.0.1:{WEB_PORT},http://localhost:{WEB_PORT}",
         }
+        api_log_path = ROOT / ".local" / "e2e-api.log"
+        api_log_path.parent.mkdir(parents=True, exist_ok=True)
+        api_log_file = open(api_log_path, "w", encoding="utf-8")  # noqa: SIM115 - kept open for the subprocess
         procs.append(
             subprocess.Popen(
                 [
                     sys.executable,
+                    "-u",
                     "-m",
                     "uvicorn",
                     "latch.main:app",
@@ -2504,11 +2717,11 @@ def main() -> int:
                 ],
                 cwd=str(ROOT),
                 env=api_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=api_log_file,
+                stderr=api_log_file,
             )
         )
-        wait_http(f"http://127.0.0.1:{API_PORT}/health/ready")
+        wait_http(f"http://127.0.0.1:{API_PORT}/health/ready", expect_json_status=True)
 
         procs.append(
             subprocess.Popen(
@@ -2521,7 +2734,17 @@ def main() -> int:
         )
         procs.append(
             subprocess.Popen(
-                ["npm.cmd" if os.name == "nt" else "npm", "run", "preview"],
+                [
+                    "npm.cmd" if os.name == "nt" else "npm",
+                    "run",
+                    "preview",
+                    "--",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(WEB_PORT),
+                    "--strictPort",
+                ],
                 cwd=str(ROOT / "web"),
                 env=os.environ,
                 stdout=subprocess.DEVNULL,
@@ -2671,6 +2894,10 @@ def main() -> int:
         traceback.print_exc()
         EVIDENCE["passed"] = False
         EVIDENCE["error"] = str(exc)
+        with suppress(Exception):
+            EVIDENCE["api_log_tail"] = (ROOT / ".local" / "e2e-api.log").read_text(
+                encoding="utf-8", errors="replace"
+            )[-2500:]
     finally:
         for proc in reversed(procs):
             kill(proc)
@@ -2679,6 +2906,203 @@ def main() -> int:
         ensure_port_free(WEB_PORT)
     print(json.dumps(EVIDENCE, indent=2))
     return 0 if EVIDENCE.get("passed") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+## scripts/clean_install_test.py
+
+```py
+"""Clean-install verification: fresh venv + fresh database + live workflow.
+
+Steps (all via subprocesses from a brand-new virtualenv installed from the
+local pyproject, NOT the developer venv):
+  1. create .local/clean-install/venv with the current interpreter
+  2. pip install <repo> into it (wheel build from pyproject)
+  3. create a scratch database and run `alembic upgrade head` with it
+  4. start `latch-server` + `latch-worker` from the clean venv
+  5. bootstrap via HTTP, publish a definition, start a run, wait for COMPLETED
+  6. tear everything down (processes killed, scratch DB dropped unless kept)
+
+Usage: python scripts/clean_install_test.py [--keep]
+Exit 0 = clean install works end-to-end.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PG_DSN = "host=127.0.0.1 port=5433 user=latch"
+DB_NAME = "latch_clean_test"
+PORT = 8021
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    print("+", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, text=True, capture_output=True, **kw)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        proc.kill()
+
+
+def wait_http(url: str, timeout: float = 90) -> None:
+    deadline = time.time() + timeout
+    last: Exception | None = None
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                if resp.status == 200:
+                    return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+        time.sleep(0.75)
+    raise RuntimeError(f"timed out waiting for {url}: {last}")
+
+
+def http_json(method: str, url: str, body: dict | None = None, token: str | None = None) -> dict:
+    data = json.dumps(body).encode() if body else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode() or "{}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--keep", action="store_true", help="keep venv and database afterwards")
+    args = parser.parse_args()
+
+    import psycopg
+
+    work = ROOT / ".local" / "clean-install"
+    venv_python = work / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    evidence: dict = {}
+    procs: list[subprocess.Popen] = []
+    try:
+        if not venv_python.exists():
+            r = run([sys.executable, "-m", "venv", str(work / "venv")])
+            assert r.returncode == 0, r.stderr[-2000:]
+        r = run([str(venv_python), "-m", "pip", "install", "-q", str(ROOT)])
+        assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+        evidence["pip_install"] = "ok"
+
+        with psycopg.connect(f"{PG_DSN} dbname=latch", autocommit=True) as conn:
+            conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                f"WHERE datname='{DB_NAME}' AND pid <> pg_backend_pid()"
+            )
+            conn.execute(f'DROP DATABASE IF EXISTS "{DB_NAME}"')
+            conn.execute(f'CREATE DATABASE "{DB_NAME}"')
+        db_url = f"postgresql+psycopg://latch@127.0.0.1:5433/{DB_NAME}"
+        env = {**os.environ, "DATABASE_URL": db_url, "LATCH_PORT": str(PORT)}
+
+        alembic_exe = venv_python.parent / ("alembic.exe" if os.name == "nt" else "alembic")
+        r = run([str(alembic_exe), "upgrade", "head"], cwd=str(ROOT), env=env)
+        assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+        evidence["migrations"] = "ok"
+
+        server_exe = venv_python.parent / ("latch-server.exe" if os.name == "nt" else "latch-server")
+        worker_exe = venv_python.parent / ("latch-worker.exe" if os.name == "nt" else "latch-worker")
+        procs.append(
+            subprocess.Popen(
+                [str(server_exe)],
+                cwd=str(ROOT),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        wait_http(f"http://127.0.0.1:{PORT}/health/ready")
+        procs.append(
+            subprocess.Popen(
+                [str(worker_exe)],
+                cwd=str(ROOT),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        evidence["services_started"] = "ok"
+
+        base = f"http://127.0.0.1:{PORT}"
+        boot = http_json(
+            "POST",
+            f"{base}/api/v1/auth/bootstrap",
+            {
+                "tenant_name": "Clean Co",
+                "tenant_slug": "clean-co",
+                "admin_email": "admin@clean.test",
+                "password": "clean-password-1",
+            },
+        )
+        token = boot["access_token"]
+        http_json(
+            "POST",
+            f"{base}/api/v1/workflow-definitions",
+            {
+                "workflow_id": "clean-wf",
+                "name": "Clean",
+                "activities": [{"id": "a", "type": "upper", "input": {"text": "clean install"}}],
+            },
+            token,
+        )
+        run_row = http_json(
+            "POST", f"{base}/api/v1/runs", {"workflow_id": "clean-wf", "idempotency_key": "clean-1"}, token
+        )
+        run_id = run_row["id"]
+        deadline = time.time() + 120
+        final = None
+        while time.time() < deadline:
+            final = http_json("GET", f"{base}/api/v1/runs/{run_id}", None, token)
+            if final["status"] in ("COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"):
+                break
+            time.sleep(1)
+        evidence["run_status"] = final["status"] if final else None
+        evidence["run_output"] = final.get("output") if final else None
+        evidence["passed"] = bool(
+            final
+            and final["status"] == "COMPLETED"
+            and (final.get("output") or {}).get("a") == {"text": "CLEAN INSTALL"}
+        )
+    except Exception as exc:  # noqa: BLE001
+        evidence["passed"] = False
+        evidence["error"] = str(exc)
+    finally:
+        for proc in reversed(procs):
+            kill_tree(proc)
+        if not args.keep:
+            with psycopg.connect(f"{PG_DSN} dbname=latch", autocommit=True) as conn:
+                conn.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    f"WHERE datname='{DB_NAME}' AND pid <> pg_backend_pid()"
+                )
+                conn.execute(f'DROP DATABASE IF EXISTS "{DB_NAME}"')
+    print(json.dumps(evidence, indent=2))
+    return 0 if evidence.get("passed") else 1
 
 
 if __name__ == "__main__":
@@ -3504,10 +3928,17 @@ const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"]);
 export class LatchClient {
   private readonly baseUrl: string;
   private token: string | null;
+  private readonly maxRetries: number;
+  private readonly retryBackoffMs: number;
 
-  constructor(baseUrl = "http://localhost:8000", opts: { apiKey?: string; token?: string } = {}) {
+  constructor(
+    baseUrl = "http://localhost:8000",
+    opts: { apiKey?: string; token?: string; maxRetries?: number; retryBackoffMs?: number } = {},
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = opts.apiKey ?? opts.token ?? null;
+    this.maxRetries = Math.max(0, opts.maxRetries ?? 2);
+    this.retryBackoffMs = opts.retryBackoffMs ?? 200;
   }
 
   setToken(token: string): void {
@@ -3518,11 +3949,29 @@ export class LatchClient {
     const headers: Record<string, string> = {};
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    // Retry transient failures (network errors, 5xx) with backoff; never 4xx.
+    let resp: Response | undefined;
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      try {
+        resp = await fetch(`${this.baseUrl}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt >= this.maxRetries) throw err;
+        await new Promise((r) => setTimeout(r, this.retryBackoffMs * 2 ** attempt));
+        continue;
+      }
+      if (resp.status >= 500 && attempt < this.maxRetries) {
+        await new Promise((r) => setTimeout(r, this.retryBackoffMs * 2 ** attempt));
+        continue;
+      }
+      break;
+    }
+    if (!resp) throw lastError instanceof Error ? lastError : new Error("request failed");
     if (resp.status === 204) return undefined as T;
     const data: unknown = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -3902,8 +4351,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -3952,6 +4400,28 @@ from latch.observability import (
     log_event,
     new_correlation_id,
 )
+from latch.schemas import (
+    ApiKeyIn,
+    BootstrapIn,
+    ChangePasswordIn,
+    DefinitionIn,
+    LoginIn,
+    MfaCodeIn,
+    MfaDisableIn,
+    MfaVerifyIn,
+    NotificationIn,
+    PlatformPatchIn,
+    PlatformTenantIn,
+    QuotasIn,
+    RetentionIn,
+    RollbackIn,
+    ScheduleIn,
+    SchedulePatchIn,
+    SignalDeliverIn,
+    SignalIn,
+    StartRunIn,
+    UserIn,
+)
 from latch.security import (
     Principal,
     hash_password,
@@ -3959,6 +4429,20 @@ from latch.security import (
     new_api_key,
     new_session_token,
     verify_password,
+)
+from latch.serializers import (
+    _iso,
+    activity_out,
+    definition_out,
+    event_out,
+    key_out,
+    outbox_out,
+    paginate,
+    run_out,
+    schedule_out,
+    tenant_out,
+    user_out,
+    worker_out,
 )
 from latch.totp import decrypt_secret, encrypt_secret, generate_secret, otpauth_uri
 from latch.totp import verify as totp_verify
@@ -3985,329 +4469,19 @@ def _err(status: int, code: str, message: str, details: Any = None) -> ApiError:
 # ---------------------------------------------------------------------------
 
 
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat() if dt else None
-
-
-def tenant_out(t: Tenant) -> dict:
-    return {"id": str(t.id), "name": t.name, "slug": t.slug, "created_at": _iso(t.created_at)}
-
-
-def user_out(u: User) -> dict:
-    return {
-        "id": str(u.id),
-        "tenant_id": str(u.tenant_id),
-        "email": u.email,
-        "role": u.role,
-        "is_active": u.is_active,
-        "is_platform_admin": bool(getattr(u, "is_platform_admin", False)),
-        "created_at": _iso(u.created_at),
-    }
-
-
-def definition_out(d: WorkflowDefinition) -> dict:
-    acts = d.definition.get("activities", [])
-    return {
-        "id": str(d.id),
-        "tenant_id": str(d.tenant_id),
-        "workflow_id": d.workflow_id,
-        "version": d.version,
-        "name": d.name,
-        "description": d.description,
-        "timeout_seconds": d.timeout_seconds,
-        "definition": d.definition,
-        "hash": d.definition_hash,
-        "activity_count": len(acts),
-        "created_at": _iso(d.created_at),
-    }
-
-
-def activity_out(a: ActivityRun) -> dict:
-    return {
-        "id": str(a.id),
-        "activity_id": a.activity_id,
-        "type": a.activity_type,
-        "status": a.status,
-        "attempt": a.attempt,
-        "max_attempts": a.max_attempts,
-        "depends_on": a.depends_on,
-        "input": a.input,
-        "output": a.output,
-        "error": a.error,
-        "error_code": a.error_code,
-        "worker_id": a.worker_id,
-        "fencing_token": a.fencing_token,
-        "timeout_seconds": a.timeout_seconds,
-        "next_attempt_at": _iso(a.next_attempt_at),
-        "lease_expires_at": _iso(a.lease_expires_at),
-        "created_at": _iso(a.created_at),
-        "updated_at": _iso(a.updated_at),
-        "started_at": _iso(a.started_at),
-        "finished_at": _iso(a.finished_at),
-    }
-
-
-def run_out(r: WorkflowRun, activities: list[ActivityRun] | None = None) -> dict:
-    out = {
-        "id": str(r.id),
-        "tenant_id": str(r.tenant_id),
-        "definition_id": str(r.definition_id),
-        "workflow_id": r.workflow_id,
-        "version": r.version,
-        "status": r.status,
-        "input": r.input,
-        "output": r.output,
-        "error": r.error,
-        "idempotency_key": r.idempotency_key,
-        "cancel_requested": r.cancel_requested,
-        "deadline_at": _iso(r.deadline_at),
-        "created_at": _iso(r.created_at),
-        "started_at": _iso(r.started_at),
-        "finished_at": _iso(r.finished_at),
-        "updated_at": _iso(r.updated_at),
-    }
-    if activities is not None:
-        out["activities"] = [activity_out(a) for a in activities]
-        out["activity_count"] = len(activities)
-    return out
-
-
-def event_out(e: ExecutionEvent) -> dict:
-    return {
-        "id": e.id,
-        "tenant_id": str(e.tenant_id),
-        "run_id": str(e.run_id),
-        "activity_id": e.activity_id,
-        "type": e.event_type,
-        "from_status": e.from_status,
-        "to_status": e.to_status,
-        "actor": e.actor,
-        "worker_id": e.worker_id,
-        "message": e.message,
-        "payload": e.payload,
-        "created_at": _iso(e.created_at),
-    }
-
-
-def worker_out(w: Worker, stale_seconds: int) -> dict:
-    heartbeat_age = None
-    effective = w.status
-    if w.last_heartbeat_at is not None:
-        now = datetime.now(UTC)
-        hb = w.last_heartbeat_at
-        if hb.tzinfo is None:
-            hb = hb.replace(tzinfo=UTC)
-        heartbeat_age = (now - hb).total_seconds()
-        if heartbeat_age > stale_seconds:
-            effective = "stale"
-    return {
-        "worker_id": w.worker_id,
-        "tenant_id": str(w.tenant_id) if w.tenant_id else None,
-        "host": w.host,
-        "pid": w.pid,
-        "concurrency": w.concurrency,
-        "status": effective,
-        "metadata": w.worker_metadata,
-        "last_heartbeat_at": _iso(w.last_heartbeat_at),
-        "started_at": _iso(w.started_at),
-        "heartbeat_age_seconds": heartbeat_age,
-    }
-
-
-def key_out(k: ApiKey) -> dict:
-    return {
-        "id": str(k.id),
-        "name": k.name,
-        "prefix": k.prefix,
-        "role": k.role,
-        "created_at": _iso(k.created_at),
-        "last_used_at": _iso(k.last_used_at),
-        "expires_at": _iso(k.expires_at),
-        "revoked_at": _iso(k.revoked_at),
-        "revoked": k.revoked_at is not None,
-    }
-
-
-def outbox_out(o: OutboxEvent) -> dict:
-    return {
-        "id": str(o.id),
-        "tenant_id": str(o.tenant_id),
-        "aggregate_type": o.aggregate_type,
-        "aggregate_id": o.aggregate_id,
-        "event_type": o.event_type,
-        "payload": o.payload,
-        "status": o.status,
-        "attempts": o.attempts,
-        "next_attempt_at": _iso(o.next_attempt_at),
-        "last_error": o.last_error,
-        "created_at": _iso(o.created_at),
-        "published_at": _iso(o.published_at),
-    }
-
-
-def schedule_out(s: Schedule) -> dict:
-    return {
-        "id": str(s.id),
-        "tenant_id": str(s.tenant_id),
-        "workflow_id": s.workflow_id,
-        "version": s.version,
-        "cron": s.cron_expression,
-        "input": s.input,
-        "enabled": s.enabled,
-        "next_run_at": _iso(s.next_run_at),
-        "last_run_at": _iso(s.last_run_at),
-        "last_run_id": str(s.last_run_id) if s.last_run_id else None,
-        "last_error": s.last_error,
-        "created_at": _iso(s.created_at),
-        "updated_at": _iso(s.updated_at),
-    }
-
-
-def paginate(items: list, total: int, limit: int, offset: int) -> dict:
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
-
-
-# ---------------------------------------------------------------------------
-# Request schemas
-# ---------------------------------------------------------------------------
-
-
-class BootstrapIn(BaseModel):
-    tenant_name: str = Field(min_length=1, max_length=200)
-    tenant_slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    admin_email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=256)
-
-
-class LoginIn(BaseModel):
-    tenant_slug: str
-    email: str
-    password: str
-
-
-class UserIn(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=256)
-    role: str = "viewer"
-
-
-class ApiKeyIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    role: str = "operator"
-    expires_days: int | None = Field(default=None, ge=1, le=3650)
-
-
-class RetryIn(BaseModel):
-    initial_delay_seconds: float | None = None
-    max_delay_seconds: float | None = None
-    multiplier: float | None = None
-    jitter: float | None = None
-
-
-class ActivityIn(BaseModel):
-    id: str
-    type: str
-    depends_on: list[str] = []
-    input: dict[str, Any] = {}
-    timeout_seconds: int = 60
-    max_attempts: int = 3
-    retry: RetryIn | None = None
-
-
-class DefinitionIn(BaseModel):
-    workflow_id: str
-    name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    timeout_seconds: int | None = None
-    activities: list[ActivityIn]
-
-
-class StartRunIn(BaseModel):
-    workflow_id: str
-    version: int | None = None
-    input: dict[str, Any] = {}
-    idempotency_key: str | None = None
-
-
-class ChangePasswordIn(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=8, max_length=256)
-
-
-class ScheduleIn(BaseModel):
-    workflow_id: str
-    version: int | None = None
-    cron: str = Field(min_length=9, max_length=120)
-    input: dict[str, Any] = {}
-
-
-class SchedulePatchIn(BaseModel):
-    enabled: bool
-
-
-class SignalIn(BaseModel):
-    signal: str | None = None
-    payload: dict[str, Any] = {}
-
-
-class RetentionIn(BaseModel):
-    days: int = Field(ge=1, le=3650)
-
-
-class QuotasIn(BaseModel):
-    max_runs_per_day: int | None = Field(default=None, ge=0, le=1_000_000)
-    max_active_runs: int | None = Field(default=None, ge=0, le=1_000_000)
-
-
-class RollbackIn(BaseModel):
-    version: int = Field(ge=1)
-
-
-class MfaCodeIn(BaseModel):
-    code: str = Field(min_length=1, max_length=16)
-
-
-class MfaVerifyIn(BaseModel):
-    ticket: str = Field(min_length=1, max_length=256)
-    code: str = Field(min_length=1, max_length=16)
-
-
-class MfaDisableIn(BaseModel):
-    password: str = Field(min_length=1, max_length=256)
-
-
-class PlatformTenantIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    admin_email: str = Field(min_length=3, max_length=320)
-    admin_password: str = Field(min_length=8, max_length=256)
-
-
-class PlatformPatchIn(BaseModel):
-    suspended: bool
-
-
-class NotificationIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    kind: str = Field(pattern=r"^(webhook|slack|email)$")
-    target: str = Field(min_length=3, max_length=500)
-    secret: str | None = Field(default=None, max_length=500)
-    events: list[str] = []
-
-
-class SignalDeliverIn(BaseModel):
-    payload: dict[str, Any] = {}
-
-
-# ---------------------------------------------------------------------------
-# App factory
-# ---------------------------------------------------------------------------
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     configure_tracing("latch-api")
+    if settings.environment == "production":
+        if "*" in settings.cors_origins:
+            raise RuntimeError("wildcard CORS origins are refused in production (LATCH_CORS_ORIGINS)")
+        if not settings.cookie_secure:
+            log_event(logger, 30, "config.production_cookie_not_secure")
+        if not settings.totp_encryption_configured:
+            log_event(logger, 30, "config.production_mfa_not_configured")
+        if settings.webhook_url and not settings.webhook_secret:
+            log_event(logger, 30, "config.production_webhook_unsigned")
     app = FastAPI(title="Latch", version="1.0.0", description="Durable workflow execution engine")
     app.state.settings = settings
     buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -4318,7 +4492,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Correlation-ID",
+            "X-CSRF-Token",
+        ],
     )
 
     # -- middleware ------------------------------------------------------
@@ -4392,6 +4572,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if request.url.path.startswith("/api/v1/auth") or request.url.path == "/api/v1/me":
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # -- error handling ----------------------------------------------------
@@ -4445,30 +4628,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             session.close()
 
-    def principal(request: Request, db: Session = Depends(get_db)) -> Principal:
-        auth = request.headers.get("Authorization", "")
-        if not auth.lower().startswith("bearer "):
-            raise _err(401, "UNAUTHENTICATED", "missing bearer token")
-        token = auth[7:].strip()
-        if not token:
-            raise _err(401, "UNAUTHENTICATED", "empty bearer token")
+    _CSRF_EXEMPT_PATHS = {
+        "/api/v1/auth/login",
+        "/api/v1/auth/bootstrap",
+        "/api/v1/auth/mfa/verify",
+    }
+
+    def _session_principal(db: Session, token: str) -> Principal:
         token_hash = hash_secret(token)
-        if token.startswith("latch_") and not token.startswith("latch_sess_"):
-            key = db.execute(select(ApiKey).where(ApiKey.key_hash == token_hash)).scalar_one_or_none()
-            if key is None or key.revoked_at is not None:
-                raise _err(401, "UNAUTHENTICATED", "invalid or revoked API key")
-            if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
-                raise _err(401, "UNAUTHENTICATED", "API key expired")
-            tenant = db.get(Tenant, key.tenant_id)
-            if tenant is None:
-                raise _err(401, "UNAUTHENTICATED", "tenant not found")
-            if tenant.suspended_at is not None:
-                raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
-            key.last_used_at = datetime.now(UTC)
-            db.flush()
-            return Principal(
-                tenant_id=key.tenant_id, tenant_slug=tenant.slug, role=key.role, api_key_id=key.id
-            )
         session_row = db.execute(
             select(DbSession).where(DbSession.token_hash == token_hash)
         ).scalar_one_or_none()
@@ -4492,6 +4659,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             is_platform_admin=bool(getattr(user, "is_platform_admin", False)),
         )
 
+    def principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+        auth = request.headers.get("Authorization", "")
+        cookie_token = request.cookies.get("latch_session")
+        via_cookie = False
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+            if not token:
+                raise _err(401, "UNAUTHENTICATED", "empty bearer token")
+        elif cookie_token:
+            token = cookie_token
+            via_cookie = True
+        else:
+            raise _err(401, "UNAUTHENTICATED", "missing credentials")
+        token_hash = hash_secret(token)
+        if token.startswith("latch_") and not token.startswith("latch_sess_"):
+            key = db.execute(select(ApiKey).where(ApiKey.key_hash == token_hash)).scalar_one_or_none()
+            if key is None or key.revoked_at is not None:
+                raise _err(401, "UNAUTHENTICATED", "invalid or revoked API key")
+            if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
+                raise _err(401, "UNAUTHENTICATED", "API key expired")
+            tenant = db.get(Tenant, key.tenant_id)
+            if tenant is None:
+                raise _err(401, "UNAUTHENTICATED", "tenant not found")
+            if tenant.suspended_at is not None:
+                raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
+            key.last_used_at = datetime.now(UTC)
+            db.flush()
+            return Principal(
+                tenant_id=key.tenant_id, tenant_slug=tenant.slug, role=key.role, api_key_id=key.id
+            )
+        # Session token (Bearer for SDK/API clients, cookie for browsers).
+        if via_cookie:
+            _enforce_csrf(request, token)
+        return _session_principal(db, token)
+
+    def _enforce_csrf(request: Request, session_token: str) -> None:
+        """Double-submit CSRF check for cookie-authenticated mutations.
+
+        Bearer-authenticated requests are exempt (no ambient credentials):
+        an attacker cannot attach them cross-site. Pre-session endpoints
+        (login/bootstrap/MFA-verify) are exempt by path.
+        """
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        if request.url.path in _CSRF_EXEMPT_PATHS:
+            return
+        expected = _csrf_for(session_token)
+        provided = request.headers.get("X-CSRF-Token", "")
+        import secrets as _secrets
+
+        if not provided or not _secrets.compare_digest(provided, expected):
+            raise _err(403, "CSRF_FAILED", "missing or invalid CSRF token")
+
     def require_platform(p: Principal = Depends(principal)) -> Principal:
         if not p.is_platform_admin:
             raise _err(403, "FORBIDDEN", "platform admin role required")
@@ -4506,6 +4726,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not p.is_admin:
             raise _err(403, "FORBIDDEN", "admin role required")
         return p
+
+    SESSION_COOKIE = "latch_session"
+    CSRF_COOKIE = "latch_csrf"
+
+    def _csrf_for(session_token: str) -> str:
+        return hash_secret(f"csrf:{session_token}")
+
+    def _set_session_cookies(resp: Any, token: str) -> Any:
+        max_age = settings.session_ttl_days * 86400
+        resp.set_cookie(
+            SESSION_COOKIE,
+            token,
+            httponly=True,
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            path="/",
+            max_age=max_age,
+        )
+        resp.set_cookie(
+            CSRF_COOKIE,
+            _csrf_for(token),
+            httponly=False,  # JS must read it to send the double-submit header
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            path="/",
+            max_age=max_age,
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def _clear_session_cookies(resp: Any) -> Any:
+        for name in (SESSION_COOKIE, CSRF_COOKIE):
+            resp.set_cookie(
+                name,
+                "",
+                httponly=name == SESSION_COOKIE,
+                secure=settings.cookie_secure,
+                samesite=settings.cookie_samesite,
+                path="/",
+                max_age=0,
+            )
+        return resp
+
+    def _auth_response(db: Session, tenant: Tenant, user: User, status_code: int = 200) -> JSONResponse:
+        """Session payload PLUS HttpOnly cookie. The JSON access_token stays
+        for SDK/API clients; browsers ignore it and use the cookie."""
+        token = _new_session(db, tenant.id, user.id)
+        # Commit now: with BaseHTTPMiddleware the get_db dependency cleanup
+        # (which commits) can run after the response reaches the client, and
+        # the very next request must already see this session row.
+        db.commit()
+        resp = JSONResponse(
+            {
+                "tenant": tenant_out(tenant),
+                "user": user_out(user),
+                "access_token": token,
+                "token_type": "bearer",
+            },
+            status_code=status_code,
+        )
+        return _set_session_cookies(resp, token)
 
     def _new_session(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
         token = new_session_token()
@@ -4575,13 +4856,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         db.add(user)
         db.flush()
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user, status_code=201)
 
     @app.post("/api/v1/auth/login")
     def login(body: LoginIn, db: Session = Depends(get_db)):
@@ -4608,13 +4883,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             db.flush()
             return {"mfa_required": True, "mfa_ticket": ticket}
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user)
 
     @app.post("/api/v1/auth/logout", status_code=204)
     def logout(request: Request, p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -4623,7 +4892,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if row is not None:
                 row.revoked_at = datetime.now(UTC)
                 db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return _clear_session_cookies(Response(status_code=204))
 
     @app.post("/api/v1/auth/change-password")
     def change_password(
@@ -4730,29 +4999,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user)
 
     # -- OIDC SSO -------------------------------------------------------------
-    _oidc_discovery_cache: dict[str, Any] = {}
-
     def _oidc_configured() -> bool:
         return bool(settings.oidc_issuer_url and settings.oidc_client_id and settings.oidc_redirect_uri)
 
     def _oidc_discovery() -> dict[str, Any]:
-        issuer = (settings.oidc_issuer_url or "").rstrip("/")
-        if issuer not in _oidc_discovery_cache:
-            import httpx as _httpx
+        from latch.oidc import fetch_discovery
 
-            resp = _httpx.get(f"{issuer}/.well-known/openid-configuration", timeout=10)
-            resp.raise_for_status()
-            _oidc_discovery_cache[issuer] = resp.json()
-        return _oidc_discovery_cache[issuer]
+        return fetch_discovery(settings.oidc_issuer_url or "")
 
     @app.get("/api/v1/auth/oidc/configured")
     def oidc_configured():
@@ -4762,8 +5018,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def oidc_login(tenant_slug: str = Query(...)):
         if not _oidc_configured():
             raise _err(503, "OIDC_NOT_CONFIGURED", "SSO is not configured on this deployment")
+        if settings.environment == "production" and not (settings.oidc_issuer_url or "").startswith(
+            "https://"
+        ):
+            raise _err(503, "OIDC_INSECURE_ISSUER", "OIDC issuer must use HTTPS in production")
+        from latch.oidc import generate_pkce
+
         discovery = _oidc_discovery()
         state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        code_verifier, code_challenge = generate_pkce()
         # get_db-style manual session: this handler has no db dependency by design.
         session = get_session_factory()()
         try:
@@ -4771,6 +5035,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 OidcState(
                     state=state,
                     tenant_slug=tenant_slug,
+                    code_verifier=code_verifier,
+                    nonce=nonce,
                     expires_at=datetime.now(UTC) + timedelta(minutes=10),
                 )
             )
@@ -4786,6 +5052,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "redirect_uri": settings.oidc_redirect_uri,
                 "scope": "openid email profile",
                 "state": state,
+                "nonce": nonce,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
             }
         )
         return RedirectResponse(f"{discovery['authorization_endpoint']}?{params}", status_code=302)
@@ -4798,55 +5067,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if state_row is None or state_row.expires_at <= datetime.now(UTC):
             raise _err(401, "UNAUTHENTICATED", "invalid or expired SSO state")
         tenant_slug = state_row.tenant_slug
-        db.delete(state_row)
+        code_verifier = state_row.code_verifier
+        expected_nonce = state_row.nonce
+        db.delete(state_row)  # one-time use, whatever happens next
         db.flush()
         import httpx as _httpx
 
+        from latch.oidc import OidcError, verify_id_token
+
         discovery = _oidc_discovery()
-        token_resp = _httpx.post(
-            discovery["token_endpoint"],
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": settings.oidc_redirect_uri,
-                "client_id": settings.oidc_client_id,
-                "client_secret": settings.oidc_client_secret or "",
-            },
-            timeout=15,
-        )
-        token_resp.raise_for_status()
-        access_token = token_resp.json()["access_token"]
-        userinfo_resp = _httpx.get(
-            discovery["userinfo_endpoint"],
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=15,
-        )
-        userinfo_resp.raise_for_status()
-        email = userinfo_resp.json().get("email")
-        if not email:
-            raise _err(401, "UNAUTHENTICATED", "identity provider returned no email")
+        token_data: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": settings.oidc_redirect_uri or "",
+            "client_id": settings.oidc_client_id or "",
+            "client_secret": settings.oidc_client_secret or "",
+        }
+        if code_verifier:
+            token_data["code_verifier"] = code_verifier
+        try:
+            token_resp = _httpx.post(discovery["token_endpoint"], data=token_data, timeout=15)
+            token_resp.raise_for_status()
+            token_payload = token_resp.json()
+        except Exception as exc:
+            raise _err(401, "UNAUTHENTICATED", "token exchange failed") from exc
+        id_token = token_payload.get("id_token")
+        if not id_token:
+            raise _err(401, "UNAUTHENTICATED", "identity provider returned no ID token")
+        try:
+            claims = verify_id_token(
+                id_token,
+                issuer=settings.oidc_issuer_url or "",
+                client_id=settings.oidc_client_id or "",
+                nonce=expected_nonce,
+            )
+        except OidcError as exc:
+            raise _err(401, "UNAUTHENTICATED", f"ID token verification failed: {exc}") from exc
+        issuer = claims.get("iss") or (settings.oidc_issuer_url or "")
+        subject = claims.get("sub")
+        email = claims.get("email")
+        email_verified = claims.get("email_verified") is True
+
         tenant = db.execute(select(Tenant).where(Tenant.slug == tenant_slug)).scalar_one_or_none()
         if tenant is None or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "tenant not found or suspended")
+
+        # Stable identity mapping first: (issuer, subject) is authoritative.
         user = db.execute(
-            select(User).where(User.tenant_id == tenant.id, User.email == email)
+            select(User).where(User.oidc_issuer == issuer, User.oidc_subject == subject)
         ).scalar_one_or_none()
+        if user is not None and user.tenant_id != tenant.id:
+            raise _err(401, "UNAUTHENTICATED", "identity belongs to a different tenant")
+        if user is None and email and email_verified:
+            # Email association is only safe for verified addresses.
+            existing = db.execute(
+                select(User).where(User.tenant_id == tenant.id, User.email == email)
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.oidc_subject not in (None, subject):
+                    raise _err(403, "FORBIDDEN", "identity already linked to a different subject")
+                existing.oidc_issuer = issuer
+                existing.oidc_subject = subject
+                user = existing
+                db.flush()
         if user is None:
             if not settings.oidc_auto_provision:
                 raise _err(403, "FORBIDDEN", "no local user for this identity; ask an admin to create one")
+            if not email:
+                raise _err(401, "UNAUTHENTICATED", "identity provider returned no email")
             user = User(
                 tenant_id=tenant.id,
                 email=email,
                 password_hash=hash_password(secrets.token_urlsafe(32)),
-                role="viewer",
+                role="viewer",  # provisioning never grants privilege
+                oidc_issuer=issuer,
+                oidc_subject=subject,
             )
             db.add(user)
-            db.flush()
+            try:
+                db.flush()
+            except Exception as exc:
+                db.rollback()
+                raise _err(403, "FORBIDDEN", "could not provision user for this identity") from exc
         if not user.is_active:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         token = _new_session(db, tenant.id, user.id)
         db.flush()
-        return RedirectResponse(f"{settings.frontend_url}/auth/callback?token={token}", status_code=302)
+        # Clean redirect: session rides in the HttpOnly cookie, never the URL.
+        resp = RedirectResponse(f"{settings.frontend_url}/", status_code=302)
+        return _set_session_cookies(resp, token)
 
     @app.get("/api/v1/me")
     def me(p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -4954,7 +5263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row.revoked_at is None:
             row.revoked_at = datetime.now(UTC)
             db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- workflow definitions -----------------------------------------------------
     @app.post("/api/v1/workflow-definitions", status_code=201)
@@ -5297,7 +5606,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = _get_tenant_schedule(db, p, schedule_id)
         db.delete(row)
         db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- operations -------------------------------------------------------------------
     @app.get("/api/v1/workers")
@@ -5524,6 +5833,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(
                 422, "VALIDATION_ERROR", "email notifications require LATCH_SMTP_HOST to be configured"
             )
+        if body.kind in ("webhook", "slack"):
+            allow_private = settings.webhook_allow_private or settings.environment != "production"
+            reason = engine.url_block_reason(body.target, allow_private=allow_private)
+            if reason:
+                raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(
             tenant_id=p.tenant_id,
             name=body.name,
@@ -5563,7 +5877,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(404, "NOT_FOUND", "notification channel not found")
         db.delete(row)
         db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- approvals inbox ------------------------------------------------------------
     @app.get("/api/v1/signals/pending")
@@ -5691,7 +6005,6 @@ def check_db() -> bool:
         return False
 
 
-# Engine handle for tooling/tests.
 __all__ = ["create_app", "get_engine"]
 ```
 
@@ -5957,6 +6270,22 @@ class Settings:
     )
     frontend_url: str = field(
         default_factory=lambda: os.environ.get("LATCH_FRONTEND_URL", "http://localhost:4173")
+    )
+    # Browser cookie hardening. Secure defaults to True in production,
+    # False for plain-HTTP local development unless explicitly set.
+    cookie_secure: bool = field(
+        default_factory=lambda: (
+            os.environ.get("LATCH_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+            if os.environ.get("LATCH_COOKIE_SECURE")
+            else os.environ.get("LATCH_ENVIRONMENT", "development") == "production"
+        )
+    )
+    cookie_samesite: str = field(
+        default_factory=lambda: os.environ.get("LATCH_COOKIE_SAMESITE", "lax").lower()
+    )
+    webhook_allow_private: bool = field(
+        default_factory=lambda: os.environ.get("LATCH_WEBHOOK_ALLOW_PRIVATE", "").lower()
+        in ("1", "true", "yes")
     )
     # MFA (TOTP) secret encryption key (Fernet key). Unset = MFA setup disabled.
     totp_encryption_configured: bool = field(
@@ -7619,6 +7948,40 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
     return counts
 
 
+def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+    """SSRF guard for outbound webhook/Slack targets.
+
+    Link-local/reserved/multicast destinations (cloud metadata endpoints)
+    are always blocked. Private/loopback destinations are blocked unless
+    ``allow_private`` is set (local development receivers).
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host:
+        return "missing host"
+    if host in {"metadata.google.internal", "metadata"}:
+        return "cloud metadata host"
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        return f"cannot resolve host: {exc}"
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return f"{ip} is a blocked range (metadata/link-local/reserved)"
+        if not allow_private and (ip.is_private or ip.is_loopback):
+            return f"{ip} is private/loopback (set LATCH_WEBHOOK_ALLOW_PRIVATE=true to allow)"
+    return None
+
+
 def _sign_webhook(secret: str | None, body: bytes) -> str | None:
     if not secret:
         return None
@@ -7638,6 +8001,7 @@ def _deliver_notifications(
     smtp_from: str,
     smtp_use_tls: bool,
     timeout_seconds: float,
+    webhook_allow_private: bool = False,
 ) -> int:
     """Deliver one outbox event to the tenant's notification channels.
 
@@ -7658,6 +8022,10 @@ def _deliver_notifications(
         if events and row.event_type not in events and "*" not in events:
             continue
         try:
+            if channel.kind in ("webhook", "slack"):
+                blocked = url_block_reason(channel.target, allow_private=webhook_allow_private)
+                if blocked:
+                    raise RuntimeError(f"target blocked by SSRF guard: {blocked}")
             if channel.kind == "webhook":
                 headers = {"Content-Type": "application/json", "X-Latch-Event": row.event_type}
                 sig = _sign_webhook(channel.secret, body)
@@ -7717,6 +8085,7 @@ def publish_outbox(
     smtp_password: str | None = None,
     smtp_from: str = "latch@localhost",
     smtp_use_tls: bool = True,
+    webhook_allow_private: bool = False,
 ) -> int:
     """Deliver due outbox rows.
 
@@ -7759,6 +8128,7 @@ def publish_outbox(
             smtp_from=smtp_from,
             smtp_use_tls=smtp_use_tls,
             timeout_seconds=timeout_seconds,
+            webhook_allow_private=webhook_allow_private,
         )
 
     client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
@@ -7791,6 +8161,14 @@ def publish_outbox(
             if signature:
                 headers["X-Latch-Signature"] = signature
             assert webhook_url is not None
+            blocked_reason = url_block_reason(webhook_url, allow_private=webhook_allow_private)
+            if blocked_reason:
+                row.last_error = f"webhook target blocked by SSRF guard: {blocked_reason}"
+                if row.attempts >= webhook_max_attempts:
+                    row.status = "FAILED"
+                else:
+                    row.next_attempt_at = now + timedelta(seconds=30)
+                continue
             try:
                 resp = client.post(webhook_url, content=body, headers=headers)
                 if 200 <= resp.status_code < 300:
@@ -8075,7 +8453,10 @@ class Tenant(Base):
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -8088,6 +8469,9 @@ class User(Base):
     is_platform_admin: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # Stable OIDC identity mapping (issuer + subject). NULL for password users.
+    oidc_issuer: Mapped[str | None] = mapped_column(String(500))
+    oidc_subject: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = _ts()
 
 
@@ -8262,6 +8646,8 @@ class OidcState(Base):
 
     state: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    code_verifier: Mapped[str | None] = mapped_column(String(128))
+    nonce: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _ts()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -8467,6 +8853,301 @@ def configure_tracing(service_name: str = "latch") -> bool:
         return False
 ```
 
+## src/latch/oidc.py
+
+```py
+"""OIDC relying-party helpers: discovery, PKCE, and ID-token verification.
+
+Security posture:
+- Authorization Code Flow with PKCE (S256) and a one-time, expiring
+  ``state`` plus ``nonce`` (state rows live in the database).
+- ID tokens are verified against the issuer's JWKS (RS256) with strict
+  issuer/audience/expiry/nonce/azp checks before any identity is trusted.
+- JWKS is cached but refetched when an unknown ``kid`` appears (key
+  rotation). Discovery documents are cached per issuer for the process.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import time
+from typing import Any
+
+import httpx
+
+_discovery_cache: dict[str, dict[str, Any]] = {}
+_jwks_cache: dict[str, dict[str, Any]] = {}
+
+
+class OidcError(Exception):
+    pass
+
+
+def generate_pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def fetch_discovery(issuer_url: str, timeout: float = 10.0) -> dict[str, Any]:
+    issuer = issuer_url.rstrip("/")
+    if issuer not in _discovery_cache:
+        resp = httpx.get(f"{issuer}/.well-known/openid-configuration", timeout=timeout)
+        resp.raise_for_status()
+        doc = resp.json()
+        for required in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint"):
+            if required not in doc:
+                raise OidcError(f"discovery document missing {required}")
+        _discovery_cache[issuer] = doc
+    return _discovery_cache[issuer]
+
+
+def _fetch_jwks(jwks_uri: str, timeout: float = 10.0) -> dict[str, Any]:
+    if jwks_uri not in _jwks_cache:
+        resp = httpx.get(jwks_uri, timeout=timeout)
+        resp.raise_for_status()
+        _jwks_cache[jwks_uri] = resp.json()
+    return _jwks_cache[jwks_uri]
+
+
+def _b64url_decode(data: str) -> bytes:
+    padded = data + "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(padded.encode())
+
+
+def _public_key_from_jwk(jwk: dict[str, Any]):
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+
+    n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
+    e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
+    return RSAPublicNumbers(e, n).public_key()
+
+
+def verify_id_token(
+    id_token: str,
+    *,
+    issuer: str,
+    client_id: str,
+    nonce: str | None,
+    timeout: float = 10.0,
+    clock_skew_seconds: int = 60,
+) -> dict[str, Any]:
+    """Verify an RS256 ID token end-to-end and return its claims.
+
+    Raises OidcError on any signature/claim failure — callers must not
+    fall back to trusting unverified claims or userinfo-only identity.
+    """
+    parts = id_token.split(".")
+    if len(parts) != 3:
+        raise OidcError("malformed ID token")
+    header_b64, payload_b64, signature_b64 = parts
+    try:
+        header = json.loads(_b64url_decode(header_b64))
+        claims = json.loads(_b64url_decode(payload_b64))
+        signature = _b64url_decode(signature_b64)
+    except Exception as exc:
+        raise OidcError(f"unparsable ID token: {exc}") from exc
+    if header.get("alg") != "RS256":
+        raise OidcError(f"unsupported ID token alg {header.get('alg')!r}")
+    kid = header.get("kid")
+    if not kid:
+        raise OidcError("ID token has no kid")
+
+    discovery = fetch_discovery(issuer, timeout=timeout)
+    jwks_uri = discovery.get("jwks_uri")
+    if not jwks_uri:
+        raise OidcError("discovery document has no jwks_uri")
+    jwks = _fetch_jwks(jwks_uri, timeout=timeout)
+    jwk = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+    if jwk is None:  # possible key rotation: refetch once
+        _jwks_cache.pop(jwks_uri, None)
+        jwks = _fetch_jwks(jwks_uri, timeout=timeout)
+        jwk = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+    if jwk is None:
+        raise OidcError(f"unknown signing key kid={kid!r}")
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.hashes import SHA256
+
+    signing_input = f"{header_b64}.{payload_b64}".encode()
+    try:
+        _public_key_from_jwk(jwk).verify(signature, signing_input, padding.PKCS1v15(), SHA256())
+    except InvalidSignature as exc:
+        raise OidcError("ID token signature verification failed") from exc
+
+    expected_issuer = discovery.get("issuer", issuer.rstrip("/"))
+    if claims.get("iss") != expected_issuer:
+        raise OidcError("ID token issuer mismatch")
+    aud = claims.get("aud")
+    audiences = [aud] if isinstance(aud, str) else list(aud or [])
+    if client_id not in audiences:
+        raise OidcError("ID token audience mismatch")
+    if "azp" in claims and claims["azp"] != client_id:
+        raise OidcError("ID token authorized party mismatch")
+    now = int(time.time())
+    exp = claims.get("exp")
+    if not isinstance(exp, int) or exp < now - clock_skew_seconds:
+        raise OidcError("ID token expired")
+    nbf = claims.get("nbf")
+    if isinstance(nbf, int) and nbf > now + clock_skew_seconds:
+        raise OidcError("ID token not yet valid")
+    if nonce is not None and claims.get("nonce") != nonce:
+        raise OidcError("ID token nonce mismatch")
+    if not claims.get("sub"):
+        raise OidcError("ID token has no subject")
+    return claims
+```
+
+## src/latch/schemas.py
+
+```py
+"""Pydantic request schemas for the HTTP API."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+
+
+class BootstrapIn(BaseModel):
+    tenant_name: str = Field(min_length=1, max_length=200)
+    tenant_slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    admin_email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=256)
+
+
+class LoginIn(BaseModel):
+    tenant_slug: str
+    email: str
+    password: str
+
+
+class UserIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=256)
+    role: str = "viewer"
+
+
+class ApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = "operator"
+    expires_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class RetryIn(BaseModel):
+    initial_delay_seconds: float | None = None
+    max_delay_seconds: float | None = None
+    multiplier: float | None = None
+    jitter: float | None = None
+
+
+class ActivityIn(BaseModel):
+    id: str
+    type: str
+    depends_on: list[str] = []
+    input: dict[str, Any] = {}
+    timeout_seconds: int = 60
+    max_attempts: int = 3
+    retry: RetryIn | None = None
+
+
+class DefinitionIn(BaseModel):
+    workflow_id: str
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    timeout_seconds: int | None = None
+    activities: list[ActivityIn]
+
+
+class StartRunIn(BaseModel):
+    workflow_id: str
+    version: int | None = None
+    input: dict[str, Any] = {}
+    idempotency_key: str | None = None
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class ScheduleIn(BaseModel):
+    workflow_id: str
+    version: int | None = None
+    cron: str = Field(min_length=9, max_length=120)
+    input: dict[str, Any] = {}
+
+
+class SchedulePatchIn(BaseModel):
+    enabled: bool
+
+
+class SignalIn(BaseModel):
+    signal: str | None = None
+    payload: dict[str, Any] = {}
+
+
+class RetentionIn(BaseModel):
+    days: int = Field(ge=1, le=3650)
+
+
+class QuotasIn(BaseModel):
+    max_runs_per_day: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_active_runs: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class RollbackIn(BaseModel):
+    version: int = Field(ge=1)
+
+
+class MfaCodeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=16)
+
+
+class MfaVerifyIn(BaseModel):
+    ticket: str = Field(min_length=1, max_length=256)
+    code: str = Field(min_length=1, max_length=16)
+
+
+class MfaDisableIn(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class PlatformTenantIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    admin_email: str = Field(min_length=3, max_length=320)
+    admin_password: str = Field(min_length=8, max_length=256)
+
+
+class PlatformPatchIn(BaseModel):
+    suspended: bool
+
+
+class NotificationIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(pattern=r"^(webhook|slack|email)$")
+    target: str = Field(min_length=3, max_length=500)
+    secret: str | None = Field(default=None, max_length=500)
+    events: list[str] = []
+
+
+class SignalDeliverIn(BaseModel):
+    payload: dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# App factory
+```
+
 ## src/latch/security.py
 
 ```py
@@ -8548,6 +9229,217 @@ class Principal:
         if self.user_email:
             return f"user:{self.user_email}"
         return f"api_key:{self.api_key_id}"
+```
+
+## src/latch/serializers.py
+
+```py
+"""Response serializers (pure dict builders; no DB access)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from latch.models import (
+    ActivityRun,
+    ApiKey,
+    ExecutionEvent,
+    OutboxEvent,
+    Schedule,
+    Tenant,
+    User,
+    Worker,
+    WorkflowDefinition,
+    WorkflowRun,
+)
+
+# ---------------------------------------------------------------------------
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
+def tenant_out(t: Tenant) -> dict:
+    return {"id": str(t.id), "name": t.name, "slug": t.slug, "created_at": _iso(t.created_at)}
+
+
+def user_out(u: User) -> dict:
+    return {
+        "id": str(u.id),
+        "tenant_id": str(u.tenant_id),
+        "email": u.email,
+        "role": u.role,
+        "is_active": u.is_active,
+        "is_platform_admin": bool(getattr(u, "is_platform_admin", False)),
+        "created_at": _iso(u.created_at),
+    }
+
+
+def definition_out(d: WorkflowDefinition) -> dict:
+    acts = d.definition.get("activities", [])
+    return {
+        "id": str(d.id),
+        "tenant_id": str(d.tenant_id),
+        "workflow_id": d.workflow_id,
+        "version": d.version,
+        "name": d.name,
+        "description": d.description,
+        "timeout_seconds": d.timeout_seconds,
+        "definition": d.definition,
+        "hash": d.definition_hash,
+        "activity_count": len(acts),
+        "created_at": _iso(d.created_at),
+    }
+
+
+def activity_out(a: ActivityRun) -> dict:
+    return {
+        "id": str(a.id),
+        "activity_id": a.activity_id,
+        "type": a.activity_type,
+        "status": a.status,
+        "attempt": a.attempt,
+        "max_attempts": a.max_attempts,
+        "depends_on": a.depends_on,
+        "input": a.input,
+        "output": a.output,
+        "error": a.error,
+        "error_code": a.error_code,
+        "worker_id": a.worker_id,
+        "fencing_token": a.fencing_token,
+        "timeout_seconds": a.timeout_seconds,
+        "next_attempt_at": _iso(a.next_attempt_at),
+        "lease_expires_at": _iso(a.lease_expires_at),
+        "created_at": _iso(a.created_at),
+        "updated_at": _iso(a.updated_at),
+        "started_at": _iso(a.started_at),
+        "finished_at": _iso(a.finished_at),
+    }
+
+
+def run_out(r: WorkflowRun, activities: list[ActivityRun] | None = None) -> dict:
+    out = {
+        "id": str(r.id),
+        "tenant_id": str(r.tenant_id),
+        "definition_id": str(r.definition_id),
+        "workflow_id": r.workflow_id,
+        "version": r.version,
+        "status": r.status,
+        "input": r.input,
+        "output": r.output,
+        "error": r.error,
+        "idempotency_key": r.idempotency_key,
+        "cancel_requested": r.cancel_requested,
+        "deadline_at": _iso(r.deadline_at),
+        "created_at": _iso(r.created_at),
+        "started_at": _iso(r.started_at),
+        "finished_at": _iso(r.finished_at),
+        "updated_at": _iso(r.updated_at),
+    }
+    if activities is not None:
+        out["activities"] = [activity_out(a) for a in activities]
+        out["activity_count"] = len(activities)
+    return out
+
+
+def event_out(e: ExecutionEvent) -> dict:
+    return {
+        "id": e.id,
+        "tenant_id": str(e.tenant_id),
+        "run_id": str(e.run_id),
+        "activity_id": e.activity_id,
+        "type": e.event_type,
+        "from_status": e.from_status,
+        "to_status": e.to_status,
+        "actor": e.actor,
+        "worker_id": e.worker_id,
+        "message": e.message,
+        "payload": e.payload,
+        "created_at": _iso(e.created_at),
+    }
+
+
+def worker_out(w: Worker, stale_seconds: int) -> dict:
+    heartbeat_age = None
+    effective = w.status
+    if w.last_heartbeat_at is not None:
+        now = datetime.now(UTC)
+        hb = w.last_heartbeat_at
+        if hb.tzinfo is None:
+            hb = hb.replace(tzinfo=UTC)
+        heartbeat_age = (now - hb).total_seconds()
+        if heartbeat_age > stale_seconds:
+            effective = "stale"
+    return {
+        "worker_id": w.worker_id,
+        "tenant_id": str(w.tenant_id) if w.tenant_id else None,
+        "host": w.host,
+        "pid": w.pid,
+        "concurrency": w.concurrency,
+        "status": effective,
+        "metadata": w.worker_metadata,
+        "last_heartbeat_at": _iso(w.last_heartbeat_at),
+        "started_at": _iso(w.started_at),
+        "heartbeat_age_seconds": heartbeat_age,
+    }
+
+
+def key_out(k: ApiKey) -> dict:
+    return {
+        "id": str(k.id),
+        "name": k.name,
+        "prefix": k.prefix,
+        "role": k.role,
+        "created_at": _iso(k.created_at),
+        "last_used_at": _iso(k.last_used_at),
+        "expires_at": _iso(k.expires_at),
+        "revoked_at": _iso(k.revoked_at),
+        "revoked": k.revoked_at is not None,
+    }
+
+
+def outbox_out(o: OutboxEvent) -> dict:
+    return {
+        "id": str(o.id),
+        "tenant_id": str(o.tenant_id),
+        "aggregate_type": o.aggregate_type,
+        "aggregate_id": o.aggregate_id,
+        "event_type": o.event_type,
+        "payload": o.payload,
+        "status": o.status,
+        "attempts": o.attempts,
+        "next_attempt_at": _iso(o.next_attempt_at),
+        "last_error": o.last_error,
+        "created_at": _iso(o.created_at),
+        "published_at": _iso(o.published_at),
+    }
+
+
+def schedule_out(s: Schedule) -> dict:
+    return {
+        "id": str(s.id),
+        "tenant_id": str(s.tenant_id),
+        "workflow_id": s.workflow_id,
+        "version": s.version,
+        "cron": s.cron_expression,
+        "input": s.input,
+        "enabled": s.enabled,
+        "next_run_at": _iso(s.next_run_at),
+        "last_run_at": _iso(s.last_run_at),
+        "last_run_id": str(s.last_run_id) if s.last_run_id else None,
+        "last_error": s.last_error,
+        "created_at": _iso(s.created_at),
+        "updated_at": _iso(s.updated_at),
+    }
+
+
+def paginate(items: list, total: int, limit: int, offset: int) -> dict:
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+# ---------------------------------------------------------------------------
+# Request schemas
 ```
 
 ## src/latch/totp.py
@@ -8748,6 +9640,7 @@ class Worker:
                         smtp_password=self.settings.smtp_password,
                         smtp_from=self.settings.smtp_from,
                         smtp_use_tls=self.settings.smtp_use_tls,
+                        webhook_allow_private=self.settings.webhook_allow_private,
                     )
                     return {**result, "outbox_published": published}
 
@@ -9063,11 +9956,18 @@ class LatchClient:
         api_key: str | None = None,
         token: str | None = None,
         timeout: float = 30.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.2,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff = retry_backoff_seconds
         secret = api_key or token
         headers = {"Authorization": f"Bearer {secret}"} if secret else {}
-        self._http = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
+        self._http = httpx.Client(
+            base_url=self.base_url, headers=headers, timeout=timeout, transport=transport
+        )
 
     def close(self) -> None:
         self._http.close()
@@ -9080,7 +9980,27 @@ class LatchClient:
 
     # -- plumbing ---------------------------------------------------------
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        resp = self._http.request(method, path, **kwargs)
+        # Retry transient failures (network errors, 5xx) with backoff.
+        # 4xx responses are never retried (client errors are deterministic).
+        import time
+
+        last_exc: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                resp = self._http.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt >= self._max_retries:
+                    raise
+                time.sleep(self._retry_backoff * (2**attempt))
+                continue
+            if resp.status_code >= 500 and attempt < self._max_retries:
+                time.sleep(self._retry_backoff * (2**attempt))
+                continue
+            break
+        else:  # pragma: no cover - loop always breaks or raises
+            raise last_exc  # type: ignore[misc]
+        assert resp is not None
         if resp.status_code == 204:
             return None
         try:
@@ -10039,6 +10959,305 @@ def test_database_rate_limiting(client):
     assert statuses[3] == 429
 ```
 
+## tests/integration/test_browser_auth.py
+
+```py
+"""Browser cookie auth + CSRF, and hardened OIDC (PKCE/nonce/JWT) tests."""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from tests.conftest import auth
+
+
+def _login(client):
+    return client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+
+
+def test_cookie_session_and_csrf(client, tenant_a):
+    login = _login(client)
+    assert login.status_code == 200, login.text
+    set_cookies = login.headers.get_list("set-cookie")
+    session_cookie = next((c for c in set_cookies if c.startswith("latch_session=")), "")
+    csrf_cookie = next((c for c in set_cookies if c.startswith("latch_csrf=")), "")
+    assert "HttpOnly" in session_cookie
+    assert "latch_csrf=" in csrf_cookie
+
+    # Cookie-only auth works for reads.
+    me = client.get("/api/v1/me")
+    assert me.status_code == 200 and me.json()["user"]["email"] == "admin@acme.test"
+
+    # Create a definition while still Bearer-authenticated (API clients).
+    _, _, bearer = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(bearer),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+
+    # Cookie-authenticated mutation WITHOUT CSRF header is refused.
+    blocked = client.post("/api/v1/runs", json={"workflow_id": "wf"})
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "CSRF_FAILED"
+
+    # With the double-submit header it succeeds.
+    csrf = client.cookies.get("latch_csrf")
+    assert csrf
+    ok = client.post("/api/v1/runs", json={"workflow_id": "wf"}, headers={"X-CSRF-Token": csrf})
+    assert ok.status_code == 201, ok.text
+
+
+def test_cors_preflight_allows_csrf_header(client, tenant_a):
+    """Regression: X-CSRF-Token must be in CORS allow-headers or every
+    browser POST after login fails preflight (400) in real browsers."""
+    resp = client.options(
+        "/api/v1/workflow-definitions",
+        headers={
+            "Origin": "http://localhost:5173",  # default allowed origin in test settings
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-csrf-token",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_bearer_auth_needs_no_csrf(client, tenant_a):
+    _, _, bearer = tenant_a
+    client.post(
+        "/api/v1/workflow-definitions",
+        headers=auth(bearer),
+        json={"workflow_id": "wf", "name": "WF", "activities": [{"id": "a", "type": "echo"}]},
+    )
+    run = client.post("/api/v1/runs", headers=auth(bearer), json={"workflow_id": "wf"})
+    assert run.status_code == 201
+
+
+def test_logout_revokes_cookie_session(client, tenant_a):
+    _login(client)
+    csrf = client.cookies.get("latch_csrf")
+    out = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
+    assert out.status_code == 204
+    cleared = out.headers.get_list("set-cookie")
+    assert any(c.startswith("latch_session=") and "Max-Age=0" in c for c in cleared)
+    assert client.get("/api/v1/me").status_code == 401
+
+
+def test_oidc_configured_off_by_default(client):
+    assert client.get("/api/v1/auth/oidc/configured").json() == {"enabled": False}
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class _StubIdp:
+    """Minimal OIDC provider issuing RS256 ID tokens signed with a test key."""
+
+    def __init__(self, *, email="oidc@acme.test", email_verified=True, tamper=False):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.email = email
+        self.email_verified = email_verified
+        self.tamper = tamper
+        self.expected_nonce = None
+        self.seen = {}
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, code, payload):
+                body = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _base(self):
+                return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+            def do_GET(self):
+                if self.path.endswith("/.well-known/openid-configuration"):
+                    base = self._base()
+                    self._send(
+                        200,
+                        {
+                            "issuer": base,
+                            "authorization_endpoint": f"{base}/authorize",
+                            "token_endpoint": f"{base}/token",
+                            "userinfo_endpoint": f"{base}/userinfo",
+                            "jwks_uri": f"{base}/jwks",
+                        },
+                    )
+                elif self.path == "/jwks":
+                    pub = stub.key.public_key().public_numbers()
+                    self._send(
+                        200,
+                        {
+                            "keys": [
+                                {
+                                    "kty": "RSA",
+                                    "kid": "test-key-1",
+                                    "use": "sig",
+                                    "alg": "RS256",
+                                    "n": _b64url(pub.n.to_bytes((pub.n.bit_length() + 7) // 8, "big")),
+                                    "e": _b64url(pub.e.to_bytes((pub.e.bit_length() + 7) // 8, "big")),
+                                }
+                            ]
+                        },
+                    )
+                elif self.path == "/userinfo":
+                    self._send(200, {"sub": "user-1", "email": stub.email})
+                else:
+                    self._send(404, {})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode()
+                stub.seen["token_body"] = body
+                params = parse_qs(body)
+                if "code_challenge" in params or params.get("code_verifier"):
+                    stub.seen["pkce_in_token_request"] = bool(params.get("code_verifier"))
+                self._send(
+                    200,
+                    {
+                        "access_token": "oidc-at",
+                        "id_token": stub._mint_id_token(self._base()),
+                        "token_type": "Bearer",
+                    },
+                )
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def _mint_id_token(self, issuer: str) -> str:
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.hazmat.primitives.hashes import SHA256
+
+        now = int(time.time())
+        header = {"alg": "RS256", "typ": "JWT", "kid": "test-key-1"}
+        claims = {
+            "iss": issuer,
+            "aud": "latch-client",
+            "sub": "user-1",
+            "email": self.email,
+            "email_verified": self.email_verified,
+            "iat": now,
+            "exp": now + 600,
+            "nonce": self.expected_nonce,
+        }
+        signing_input = f"{_b64url(json.dumps(header).encode())}.{_b64url(json.dumps(claims).encode())}"
+        key = self.other_key if self.tamper else self.key
+        signature = key.sign(signing_input.encode(), padding.PKCS1v15(), SHA256())
+        return f"{signing_input}.{_b64url(signature)}"
+
+    def close(self):
+        self.server.shutdown()
+
+
+def _oidc_settings(base: str):
+    from latch.config import Settings
+
+    return Settings(
+        oidc_issuer_url=base,
+        oidc_client_id="latch-client",
+        oidc_client_secret="s3cret",
+        oidc_redirect_uri="http://127.0.0.1:8010/api/v1/auth/oidc/callback",
+        frontend_url="http://localhost:4173",
+        oidc_auto_provision=True,
+    )
+
+
+def _run_oidc_flow(stub: _StubIdp, tenant_slug="acme"):
+    from fastapi.testclient import TestClient
+
+    from latch.api import create_app
+
+    with TestClient(create_app(_oidc_settings(stub.base)), follow_redirects=False) as c:
+        redirect = c.get("/api/v1/auth/oidc/login", params={"tenant_slug": tenant_slug})
+        assert redirect.status_code == 302, redirect.text
+        query = parse_qs(urlparse(redirect.headers["location"]).query)
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["code_challenge"][0]
+        stub.expected_nonce = query["nonce"][0]
+        state = query["state"][0]
+        callback = c.get("/api/v1/auth/oidc/callback", params={"code": "auth-code", "state": state})
+        return c, callback
+
+
+def test_oidc_pkce_and_signed_id_token_flow(tenant_a):
+    stub = _StubIdp()
+    try:
+        c, callback = _run_oidc_flow(stub)
+        assert callback.status_code == 302, callback.text
+        location = callback.headers["location"]
+        assert location == "http://localhost:4173/"
+        assert "token=" not in location
+        set_cookies = callback.headers.get_list("set-cookie")
+        assert any(x.startswith("latch_session=") and "HttpOnly" in x for x in set_cookies)
+        assert stub.seen.get("pkce_in_token_request") is True
+        # Browser now rides the cookie (TestClient persists it).
+        me = c.get("/api/v1/me")
+        assert me.status_code == 200 and me.json()["user"]["email"] == "oidc@acme.test"
+        assert me.json()["user"]["role"] == "viewer"
+    finally:
+        stub.close()
+
+
+def test_oidc_rejects_tampered_id_token(tenant_a):
+    stub = _StubIdp(tamper=True)
+    try:
+        _c, callback = _run_oidc_flow(stub)
+        assert callback.status_code == 401
+    finally:
+        stub.close()
+
+
+def test_oidc_unverified_email_cannot_take_over_existing_account(tenant_a):
+    # Existing account admin@acme.test must NOT be linked via unverified email.
+    stub = _StubIdp(email="admin@acme.test", email_verified=False)
+    try:
+        _c, callback = _run_oidc_flow(stub)
+        assert callback.status_code == 403
+    finally:
+        stub.close()
+
+
+def test_oidc_state_is_one_time(tenant_a):
+    stub = _StubIdp()
+    try:
+        from fastapi.testclient import TestClient
+
+        from latch.api import create_app
+
+        with TestClient(create_app(_oidc_settings(stub.base)), follow_redirects=False) as c:
+            redirect = c.get("/api/v1/auth/oidc/login", params={"tenant_slug": "acme"})
+            query = parse_qs(urlparse(redirect.headers["location"]).query)
+            stub.expected_nonce = query["nonce"][0]
+            state = query["state"][0]
+            first = c.get("/api/v1/auth/oidc/callback", params={"code": "x", "state": state})
+            assert first.status_code == 302
+            second = c.get("/api/v1/auth/oidc/callback", params={"code": "x", "state": state})
+            assert second.status_code == 401
+    finally:
+        stub.close()
+```
+
 ## tests/integration/test_engine.py
 
 ```py
@@ -10721,7 +11940,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
             db.flush()
             ok_id = row_ok.id
             _ = row_fail.id
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/ok", webhook_secret=secret)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/ok",
+                webhook_secret=secret,
+                webhook_allow_private=True,
+            )
             db.commit()
             # rows published by the /ok pass only affects rows delivered there;
             # both rows went to /ok in this pass, so deliver fail separately below.
@@ -10744,7 +11968,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
             )
             db.commit()
             fail2_id = row2.id
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/fail",
+                webhook_max_attempts=2,
+                webhook_allow_private=True,
+            )
             db.commit()
             db.expire_all()
             got2 = db.get(OutboxEvent, fail2_id)
@@ -10755,7 +11984,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
                 .values(next_attempt_at=engine.db_now(db))
             )
             db.commit()
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/fail",
+                webhook_max_attempts=2,
+                webhook_allow_private=True,
+            )
             db.commit()
             db.expire_all()
             got2 = db.get(OutboxEvent, fail2_id)
@@ -10851,6 +12085,153 @@ async def test_signal_timeout_fail_fails_run(tenant_a):
         assert get_run(db, run.id).status == "FAILED"
     finally:
         db.close()
+
+
+async def test_worker_impersonation_rejected(tenant_a):
+    """A different worker (or wrong fencing token) cannot complete/fail a
+    task claimed by someone else — forged worker_id writes are lease_lost."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        claimed = engine.claim_activity(db, worker_id="worker-legit", tenant_id=tenant_id, lease_seconds=60)
+        db.commit()
+        assert claimed is not None
+
+        forged = engine.complete_activity(
+            db, claimed.activity_pk, "worker-attacker", claimed.fencing_token, {"x": 1}
+        )
+        db.commit()
+        assert forged == "lease_lost"
+
+        wrong_token = engine.complete_activity(
+            db, claimed.activity_pk, "worker-legit", claimed.fencing_token + 99, {"x": 1}
+        )
+        db.commit()
+        assert wrong_token == "lease_lost"
+
+        forged_fail = engine.fail_activity(
+            db,
+            claimed.activity_pk,
+            "worker-attacker",
+            claimed.fencing_token,
+            error="sabotage",
+            error_code="X",
+            classification="permanent",
+        )
+        db.commit()
+        assert forged_fail == "lease_lost"
+
+        act = activities(db, run.id)[0]
+        assert act.status == "RUNNING" and act.worker_id == "worker-legit"
+
+        legit = engine.complete_activity(
+            db, claimed.activity_pk, "worker-legit", claimed.fencing_token, {"x": 1}
+        )
+        db.commit()
+        assert legit == "completed"
+    finally:
+        db.close()
+
+
+async def test_claim_rolls_back_cleanly(tenant_a):
+    """An uncommitted claim transaction leaves the task READY and the
+    fencing token unchanged (no phantom attempts after rollback)."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        run_id = run.id
+        claimed = engine.claim_activity(db, worker_id="worker-x", tenant_id=tenant_id, lease_seconds=60)
+        assert claimed is not None
+        db.rollback()  # never committed
+    finally:
+        db.close()
+    db = get_session_factory()()
+    try:
+        act = activities(db, run_id)[0]
+        assert act.status == "READY"
+        assert act.attempt == 0
+        assert act.fencing_token == 0
+        assert act.worker_id is None
+    finally:
+        db.close()
+
+
+async def test_effect_once_after_crash_between_effect_and_completion(tenant_a):
+    """Worker performs the external effect, then 'crashes' (transient error)
+    before completion is recorded. On redelivery the handler's idempotency
+    key returns the original effect — exactly one charge exists."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+    from latch.domain import TransientError
+    from latch.handlers import builtin_handlers
+
+    ledger: dict[str, dict] = {}
+    registry = builtin_handlers()
+
+    async def charge(input_data, ctx):
+        key = f"{ctx.run_id}:{ctx.activity_id}"
+        if key not in ledger:
+            ledger[key] = {"charge_id": f"ch_{len(ledger) + 1}", "amount": input_data.get("amount_cents")}
+        if ctx.attempt == 1:
+            raise TransientError("crash after effect, before recording completion")
+        return ledger[key]
+
+    registry.register("pay", charge)
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {
+                    "id": "pay",
+                    "type": "pay",
+                    "input": {"amount_cents": 500},
+                    "max_attempts": 3,
+                    "retry": {
+                        "initial_delay_seconds": 0,
+                        "max_delay_seconds": 0,
+                        "multiplier": 1,
+                        "jitter": 0,
+                    },
+                },
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    worker = make_worker(registry=registry, tenant_id=tenant_id)
+    for _ in range(3):
+        await drain_worker(worker)
+        db = get_session_factory()()
+        try:
+            act = activities(db, run.id)[0]
+            if act.status == "RETRYING":
+                db.execute(
+                    update(ActivityRun)
+                    .where(ActivityRun.id == act.id)
+                    .values(next_attempt_at=engine.db_now(db))
+                )
+                db.commit()
+        finally:
+            db.close()
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+        assert len(ledger) == 1  # exactly one external effect happened
+        act = activities(db, run.id)[0]
+        assert act.output["charge_id"] == next(iter(ledger.values()))["charge_id"]
+        assert act.attempt == 2
+    finally:
+        db.close()
 ```
 
 ## tests/integration/test_identity_platform.py
@@ -10916,8 +12297,36 @@ def test_mfa_setup_login_and_verify(client, tenant_a, monkeypatch):
     assert me.status_code == 200 and me.json()["user"]["email"] == "admin@acme.test"
 
 
+def _b64u(data: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
 def _stub_idp():
-    received = {}
+    """Stub IdP issuing RS256 ID tokens signed with a generated RSA key."""
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.hazmat.primitives.hashes import SHA256
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    received: dict = {"expected_nonce": None}
+
+    def mint_id_token(issuer: str) -> str:
+        now = int(time.time())
+        header = {"alg": "RS256", "typ": "JWT", "kid": "test-key-1"}
+        claims = {
+            "iss": issuer,
+            "aud": "latch",
+            "sub": "user-1",
+            "email": "oidc@acme.test",
+            "email_verified": True,
+            "iat": now,
+            "exp": now + 600,
+            "nonce": received["expected_nonce"],
+        }
+        signing_input = f"{_b64u(json.dumps(header).encode())}.{_b64u(json.dumps(claims).encode())}"
+        signature = key.sign(signing_input.encode(), padding.PKCS1v15(), SHA256())
+        return f"{signing_input}.{_b64u(signature)}"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -10931,15 +12340,37 @@ def _stub_idp():
             self.end_headers()
             self.wfile.write(body)
 
+        def _base(self):
+            return f"http://127.0.0.1:{self.server.server_address[1]}"
+
         def do_GET(self):
-            base = f"http://127.0.0.1:{self.server.server_address[1]}"
+            base = self._base()
             if self.path.endswith("/.well-known/openid-configuration"):
                 self._send(
                     200,
                     {
+                        "issuer": base,
                         "authorization_endpoint": f"{base}/authorize",
                         "token_endpoint": f"{base}/token",
                         "userinfo_endpoint": f"{base}/userinfo",
+                        "jwks_uri": f"{base}/jwks",
+                    },
+                )
+            elif self.path == "/jwks":
+                pub = key.public_key().public_numbers()
+                self._send(
+                    200,
+                    {
+                        "keys": [
+                            {
+                                "kty": "RSA",
+                                "kid": "test-key-1",
+                                "use": "sig",
+                                "alg": "RS256",
+                                "n": _b64u(pub.n.to_bytes((pub.n.bit_length() + 7) // 8, "big")),
+                                "e": _b64u(pub.e.to_bytes((pub.e.bit_length() + 7) // 8, "big")),
+                            }
+                        ]
                     },
                 )
             elif self.path == "/userinfo":
@@ -10951,7 +12382,14 @@ def _stub_idp():
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
             received["token_body"] = self.rfile.read(length).decode()
-            self._send(200, {"access_token": "oidc-access-token", "token_type": "Bearer"})
+            self._send(
+                200,
+                {
+                    "access_token": "oidc-access-token",
+                    "id_token": mint_id_token(self._base()),
+                    "token_type": "Bearer",
+                },
+            )
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -10981,19 +12419,24 @@ def test_oidc_full_flow_with_stub_idp(client, tenant_a):
             assert redirect.status_code == 302
             location = redirect.headers["location"]
             assert "/authorize" in location
-            state = parse_qs(urlparse(location).query)["state"][0]
+            query = parse_qs(urlparse(location).query)
+            state = query["state"][0]
+            received["expected_nonce"] = query["nonce"][0]
+            assert query["code_challenge_method"] == ["S256"]
 
             callback = c.get("/api/v1/auth/oidc/callback", params={"code": "auth-code-1", "state": state})
             assert callback.status_code == 302, callback.text
-            target = callback.headers["location"]
-            assert target.startswith("http://localhost:4173/auth/callback?token=")
-            token = parse_qs(urlparse(target).query)["token"][0]
-            me = c.get("/api/v1/me", headers=auth(token))
+            # Clean redirect: no token in the URL; session rides the cookie.
+            assert callback.headers["location"] == "http://localhost:4173/"
+            assert "token=" not in callback.headers["location"]
+            set_cookies = callback.headers.get_list("set-cookie")
+            assert any(x.startswith("latch_session=") and "HttpOnly" in x for x in set_cookies)
+            me = c.get("/api/v1/me")  # cookie-only, no Authorization header
             assert me.status_code == 200
             assert me.json()["user"]["email"] == "oidc@acme.test"
             assert me.json()["user"]["role"] == "viewer"  # auto-provisioned least-privilege
             assert "grant_type=authorization_code" in received["token_body"]
-            assert received["userinfo_auth"] == "Bearer oidc-access-token"
+            assert "code_verifier=" in received["token_body"]
     finally:
         server.shutdown()
 
@@ -11221,7 +12664,11 @@ async def test_notification_channels_deliver(client, tenant_a, monkeypatch):
         db = get_session_factory()()
         try:
             delivered_rows = engine_mod.publish_outbox(
-                db, smtp_host="smtp.local", smtp_port=587, smtp_from="latch@acme.test"
+                db,
+                smtp_host="smtp.local",
+                smtp_port=587,
+                smtp_from="latch@acme.test",
+                webhook_allow_private=True,
             )
             db.commit()
         finally:
@@ -11289,6 +12736,165 @@ async def test_approvals_inbox_flow(client, tenant_a, tenant_b):
     final = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token_a)).json()
     assert final["status"] == "COMPLETED"
     assert client.get("/api/v1/signals/pending", headers=auth(token_a)).json()["total"] == 0
+```
+
+## tests/integration/test_sdk_contract.py
+
+```py
+"""Live contract test: the Python SDK against a real uvicorn subprocess.
+
+Spawns the actual API server (separate process, real HTTP) on a free port
+against the migrated test database and exercises the SDK end-to-end,
+including retry behavior against a mock transport.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import httpx
+import pytest
+
+from latch_sdk import LatchClient, LatchError
+from tests.conftest import TEST_URL, drain_worker, make_worker
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture()
+def live_api():
+    port = _free_port()
+    env = {**os.environ, "DATABASE_URL": TEST_URL, "LATCH_RATE_LIMIT_BACKEND": "memory"}
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "latch.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=os.getcwd(),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health/ready", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("live API did not become ready")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # venv trampolines can leave the real uvicorn child behind; sweep the port.
+            out = subprocess.run(
+                ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True
+            ).stdout
+            for line in out.splitlines():
+                if f":{port}" in line and "LISTENING" in line:
+                    pid = line.split()[-1]
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", pid],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+        else:
+            proc.terminate()
+
+
+@pytest.mark.asyncio
+async def test_python_sdk_against_live_api(live_api):
+    client = LatchClient(live_api)
+    boot = client.bootstrap("SDK Co", "sdk-co", "admin@sdk.test", "sdk-password-1")
+    client.set_token(boot["access_token"])
+
+    definition = client.create_definition(
+        "sdk-wf",
+        "SDK WF",
+        [
+            {"id": "a", "type": "upper", "input": {"text": "sdk"}},
+        ],
+    )
+    assert definition["version"] == 1
+
+    run = client.start_run("sdk-wf", idempotency_key="sdk-1")
+    assert run["status"] in ("PENDING", "RUNNING", "WAITING")
+    await drain_worker(make_worker())
+    finished = client.wait_for_run(run["id"], timeout_seconds=60)
+    assert finished["status"] == "COMPLETED"
+    assert finished["output"]["a"] == {"text": "SDK"}
+
+    # Idempotent replay returns the same run.
+    again = client.start_run("sdk-wf", idempotency_key="sdk-1")
+    assert again["id"] == run["id"]
+
+    schedule = client.create_schedule("sdk-wf", "0 9 * * 1", input={"x": 1})
+    assert schedule["enabled"] is True
+    assert client.set_schedule_enabled(schedule["id"], False)["enabled"] is False
+    client.delete_schedule(schedule["id"])
+    assert client.list_schedules() == []
+
+    usage = client.usage()
+    assert usage["tenant"]["slug"] == "sdk-co"
+    assert "quotas" in usage
+
+    with pytest.raises(LatchError) as excinfo:
+        client.get_run("00000000-0000-0000-0000-000000000000")
+    assert excinfo.value.status == 404
+    assert excinfo.value.code == "NOT_FOUND"
+    client.close()
+
+
+def test_python_sdk_retries_transient_5xx():
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(503, json={"error": {"code": "UNAVAILABLE", "message": "try later"}})
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = LatchClient(
+        "http://testserver",
+        max_retries=2,
+        retry_backoff_seconds=0.01,
+        transport=httpx.MockTransport(handler),
+    )
+    assert client.health() == {"status": "ok"}
+    assert calls["n"] == 3
+
+
+def test_python_sdk_never_retries_4xx():
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "nope"}})
+
+    client = LatchClient(
+        "http://testserver",
+        max_retries=3,
+        retry_backoff_seconds=0.01,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(LatchError) as excinfo:
+        client.get_run("00000000-0000-0000-0000-000000000000")
+    assert excinfo.value.status == 404
+    assert calls["n"] == 1
 ```
 
 ## tests/unit/__init__.py
@@ -11746,7 +13352,17 @@ import type {
 } from "./types";
 
 const BASE: string = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8000";
-const TOKEN_KEY = "latch_token";
+
+/**
+ * Browser authentication is cookie-based: the server sets an HttpOnly
+ * `latch_session` cookie at login; this module never stores bearer tokens
+ * in web storage. Mutating requests echo the readable `latch_csrf` cookie
+ * as X-CSRF-Token (double-submit pattern enforced server-side).
+ */
+function csrfTokenFromCookie(): string | null {
+  const match = document.cookie.match(/(?:^|;\s*)latch_csrf=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -11760,33 +13376,19 @@ export class ApiError extends Error {
   }
 }
 
-export function getToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setToken(token: string | null): void {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const token = getToken();
   const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (method !== "GET" && method !== "HEAD") {
+    const csrf = csrfTokenFromCookie();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let resp: Response;
   try {
     resp = await fetch(`${BASE}${path}`, {
       method,
       headers,
+      credentials: "include", // send the HttpOnly session cookie
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -11796,10 +13398,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data: unknown = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: unknown } }).error;
-    if (resp.status === 401 && token && !path.includes("/auth/")) {
-      setToken(null);
-      window.location.hash = "";
-      if (window.location.pathname !== "/login") window.location.replace("/login");
+    if (resp.status === 401 && !path.includes("/auth/") && window.location.pathname !== "/login") {
+      window.location.replace("/login");
     }
     throw new ApiError(resp.status, err?.code ?? "HTTP_ERROR", err?.message ?? resp.statusText, err?.details ?? null);
   }
@@ -11932,9 +13532,8 @@ export const api = {
 ## web/src/App.tsx
 
 ```tsx
-import { useEffect, type ReactNode } from "react";
-import { Navigate, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
-import { setToken } from "./api";
+import type { ReactNode } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout, Spinner } from "./components";
 import LoginPage from "./pages/Login";
@@ -11955,27 +13554,10 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function AuthCallbackPage() {
-  const [params] = useSearchParams();
-  const navigate = useNavigate();
-  const { refresh } = useAuth();
-  useEffect(() => {
-    const token = params.get("token");
-    if (token) {
-      setToken(token);
-      void refresh().then(() => navigate("/", { replace: true }));
-    } else {
-      navigate("/login", { replace: true });
-    }
-  }, [params, navigate, refresh]);
-  return <Spinner label="Signing you in…" />;
-}
-
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route
         element={
           <RequireAuth>
@@ -12007,7 +13589,7 @@ export default function App() {
 
 ```tsx
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, getToken, setToken } from "./api";
+import { api } from "./api";
 import type { Me } from "./types";
 
 interface AuthState {
@@ -12025,21 +13607,20 @@ interface AuthState {
 
 const Ctx = createContext<AuthState | null>(null);
 
+/**
+ * Browser auth is server-managed: the API sets an HttpOnly session cookie
+ * at login. This module never sees or stores a bearer token — identity
+ * comes from `GET /me` with the cookie attached by the browser.
+ */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(getToken()));
+  const [loading, setLoading] = useState<boolean>(true);
 
   const refresh = useCallback(async () => {
-    if (!getToken()) {
-      setMe(null);
-      setLoading(false);
-      return;
-    }
     try {
       const data = await api.me();
       setMe(data);
     } catch {
-      setToken(null);
       setMe(null);
     } finally {
       setLoading(false);
@@ -12061,17 +13642,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (resp.mfa_required && resp.mfa_ticket) {
       return { mfaTicket: resp.mfa_ticket };
     }
-    if (!resp.access_token || !resp.tenant || !resp.user) {
+    if (!resp.tenant || !resp.user) {
       throw new Error("Unexpected login response");
     }
-    setToken(resp.access_token);
     setMe({ tenant: resp.tenant, user: resp.user });
     return null;
   }, []);
 
   const bootstrap = useCallback(async (b: { tenant_name: string; tenant_slug: string; admin_email: string; password: string }) => {
     const resp = await api.bootstrap(b);
-    setToken(resp.access_token);
     setMe({ tenant: resp.tenant, user: resp.user });
   }, []);
 
@@ -12079,9 +13658,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.logout();
     } catch {
-      /* token cleared locally regardless */
+      /* local state is cleared regardless */
     }
-    setToken(null);
     setMe(null);
   }, []);
 
@@ -13490,22 +15068,12 @@ import {
   usePolling,
 } from "../components";
 import type { Definition } from "../types";
+import { WorkflowCanvas, type Row } from "./workflow-canvas";
 
 /* ------------------------------------------------------------------ */
 /* Visual canvas builder                                              */
 /* ------------------------------------------------------------------ */
 
-interface Row {
-  key: number;
-  id: string;
-  type: string;
-  dependsOn: string[];
-  timeout: string;
-  maxAttempts: string;
-  inputJson: string;
-  x: number;
-  y: number;
-}
 
 let rowSeq = 0;
 function newRow(partial: Partial<Row> = {}): Row {
@@ -13523,8 +15091,6 @@ function newRow(partial: Partial<Row> = {}): Row {
   };
 }
 
-const NODE_W = 176;
-const PORT_Y = 40;
 
 const HANDLER_HINTS: [string, string][] = [
   ["echo", "Copy the input back (demo)"],
@@ -13647,142 +15213,6 @@ function autoLayout(rows: Row[]): Row[] {
     perLevel.set(lvl, idx + 1);
     return { ...r, x: 24 + lvl * 220, y: 24 + idx * 110 };
   });
-}
-
-interface CanvasProps {
-  rows: Row[];
-  selectedKey: number | null;
-  onSelect: (key: number) => void;
-  onMove: (key: number, x: number, y: number) => void;
-  onConnect: (fromId: string, toKey: number) => void;
-}
-
-function WorkflowCanvas({ rows, selectedKey, onSelect, onMove, onConnect }: CanvasProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 860, h: 340 });
-  const [drag, setDrag] = useState<{ key: number; dx: number; dy: number } | null>(null);
-  const [connect, setConnect] = useState<{ fromKey: number; x: number; y: number } | null>(null);
-
-  useEffect(() => {
-    const measure = () => {
-      if (ref.current) setSize({ w: ref.current.clientWidth, h: ref.current.clientHeight });
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  const toCanvas = (clientX: number, clientY: number) => {
-    const rect = ref.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    return { x: clientX - rect.left, y: clientY - rect.top };
-  };
-
-  const onNodePointerDown = (e: PointerEvent, row: Row) => {
-    if ((e.target as HTMLElement).dataset.port) return;
-    onSelect(row.key);
-    const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ key: row.key, dx: p.x - row.x, dy: p.y - row.y });
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  };
-
-  const onPointerMove = (e: PointerEvent) => {
-    const p = toCanvas(e.clientX, e.clientY);
-    if (drag) {
-      onMove(drag.key, Math.max(0, Math.min(size.w - NODE_W, p.x - drag.dx)), Math.max(0, Math.min(size.h - 70, p.y - drag.dy)));
-    }
-    if (connect) setConnect({ ...connect, x: p.x, y: p.y });
-  };
-
-  const onPointerUp = (e: PointerEvent) => {
-    if (connect) {
-      const target = (e.target as HTMLElement).closest<HTMLElement>("[data-input-key]");
-      if (target) {
-        const from = rows.find((r) => r.key === connect.fromKey);
-        const toKey = Number(target.dataset.inputKey);
-        if (from && toKey !== connect.fromKey) onConnect(from.id.trim(), toKey);
-      }
-      setConnect(null);
-    }
-    setDrag(null);
-  };
-
-  const byId = new Map(rows.map((r) => [r.id.trim(), r]));
-  const edges: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
-  for (const row of rows) {
-    for (const dep of row.dependsOn) {
-      const src = byId.get(dep);
-      if (src) edges.push({ x1: src.x + NODE_W, y1: src.y + PORT_Y, x2: row.x, y2: row.y + PORT_Y, key: `${dep}->${row.id}` });
-    }
-  }
-  const connectRow = connect ? rows.find((r) => r.key === connect.fromKey) : undefined;
-
-  return (
-    <div
-      ref={ref}
-      className="wf-canvas"
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      role="application"
-      aria-label="Workflow canvas. Drag steps to move them. Drag from a step's right dot to another step to connect them."
-    >
-      <svg className="wf-canvas-svg" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none" aria-hidden="true">
-        <defs>
-          <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L10 5L0 10z" fill="var(--border-strong)" />
-          </marker>
-        </defs>
-        {edges.map((e) => (
-          <line key={e.key} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke="var(--border-strong)" strokeWidth="1.6" markerEnd="url(#wf-arrow)" />
-        ))}
-        {connect && connectRow && (
-          <line
-            x1={connectRow.x + NODE_W} y1={connectRow.y + PORT_Y} x2={connect.x} y2={connect.y}
-            stroke="var(--primary)" strokeWidth="1.8" strokeDasharray="5 4"
-          />
-        )}
-      </svg>
-      {rows.map((row) => (
-        <div
-          key={row.key}
-          data-node-key={row.key}
-          className="wf-node"
-          style={{
-            left: row.x,
-            top: row.y,
-            width: NODE_W,
-            borderColor: selectedKey === row.key ? "var(--primary)" : undefined,
-            boxShadow: selectedKey === row.key ? "0 0 0 2px var(--primary-soft)" : undefined,
-          }}
-          onPointerDown={(e) => onNodePointerDown(e, row)}
-        >
-          <div
-            data-input-key={row.key}
-            data-testid={`port-in-${row.key}`}
-            className="wf-port wf-port-in"
-            title="Drop connection here"
-          />
-          <div className="wf-node-title">{row.id.trim() || "unnamed step"}</div>
-          <div className="wf-node-type">{row.type.trim() || "—"}</div>
-          <div
-            data-port="out"
-            data-testid={`port-out-${row.key}`}
-            className="wf-port wf-port-out"
-            title="Drag to connect to another step"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onSelect(row.key);
-              const p = toCanvas(e.clientX, e.clientY);
-              setConnect({ fromKey: row.key, x: p.x, y: p.y });
-            }}
-          />
-        </div>
-      ))}
-      {rows.length === 0 && (
-        <p className="muted" style={{ position: "absolute", left: 16, top: 12 }}>Add a step to begin.</p>
-      )}
-    </div>
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -14263,7 +15693,7 @@ function StartRunModal({ definition, onClose, onStarted }: { definition: Definit
 ```tsx
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, ApiError, setToken } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { Field } from "../components";
 import { IconLogo } from "../icons";
@@ -14324,8 +15754,7 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      const resp = await api.mfaVerify(mfaTicket, mfaCode.trim());
-      setToken(resp.access_token);
+      await api.mfaVerify(mfaTicket, mfaCode.trim()); // server sets the session cookie
       await refresh();
       navigate("/");
     } catch (err) {
@@ -15513,6 +16942,163 @@ export default function SchedulesPage() {
           </div>
           <Pager total={total} limit={limit} offset={offset} onChange={setOffset} />
         </>
+      )}
+    </div>
+  );
+}
+```
+
+## web/src/pages/workflow-canvas.tsx
+
+```tsx
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+
+export const NODE_W = 176;
+export const PORT_Y = 40;
+
+export interface Row {
+  key: number;
+  id: string;
+  type: string;
+  dependsOn: string[];
+  timeout: string;
+  maxAttempts: string;
+  inputJson: string;
+  x: number;
+  y: number;
+}
+
+interface CanvasProps {
+  rows: Row[];
+  selectedKey: number | null;
+  onSelect: (key: number) => void;
+  onMove: (key: number, x: number, y: number) => void;
+  onConnect: (fromId: string, toKey: number) => void;
+}
+
+export function WorkflowCanvas({ rows, selectedKey, onSelect, onMove, onConnect }: CanvasProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 860, h: 340 });
+  const [drag, setDrag] = useState<{ key: number; dx: number; dy: number } | null>(null);
+  const [connect, setConnect] = useState<{ fromKey: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const measure = () => {
+      if (ref.current) setSize({ w: ref.current.clientWidth, h: ref.current.clientHeight });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  const toCanvas = (clientX: number, clientY: number) => {
+    const rect = ref.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
+  const onNodePointerDown = (e: PointerEvent, row: Row) => {
+    if ((e.target as HTMLElement).dataset.port) return;
+    onSelect(row.key);
+    const p = toCanvas(e.clientX, e.clientY);
+    setDrag({ key: row.key, dx: p.x - row.x, dy: p.y - row.y });
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    const p = toCanvas(e.clientX, e.clientY);
+    if (drag) {
+      onMove(drag.key, Math.max(0, Math.min(size.w - NODE_W, p.x - drag.dx)), Math.max(0, Math.min(size.h - 70, p.y - drag.dy)));
+    }
+    if (connect) setConnect({ ...connect, x: p.x, y: p.y });
+  };
+
+  const onPointerUp = (e: PointerEvent) => {
+    if (connect) {
+      const target = (e.target as HTMLElement).closest<HTMLElement>("[data-input-key]");
+      if (target) {
+        const from = rows.find((r) => r.key === connect.fromKey);
+        const toKey = Number(target.dataset.inputKey);
+        if (from && toKey !== connect.fromKey) onConnect(from.id.trim(), toKey);
+      }
+      setConnect(null);
+    }
+    setDrag(null);
+  };
+
+  const byId = new Map(rows.map((r) => [r.id.trim(), r]));
+  const edges: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
+  for (const row of rows) {
+    for (const dep of row.dependsOn) {
+      const src = byId.get(dep);
+      if (src) edges.push({ x1: src.x + NODE_W, y1: src.y + PORT_Y, x2: row.x, y2: row.y + PORT_Y, key: `${dep}->${row.id}` });
+    }
+  }
+  const connectRow = connect ? rows.find((r) => r.key === connect.fromKey) : undefined;
+
+  return (
+    <div
+      ref={ref}
+      className="wf-canvas"
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      role="application"
+      aria-label="Workflow canvas. Drag steps to move them. Drag from a step's right dot to another step to connect them."
+    >
+      <svg className="wf-canvas-svg" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--border-strong)" />
+          </marker>
+        </defs>
+        {edges.map((e) => (
+          <line key={e.key} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke="var(--border-strong)" strokeWidth="1.6" markerEnd="url(#wf-arrow)" />
+        ))}
+        {connect && connectRow && (
+          <line
+            x1={connectRow.x + NODE_W} y1={connectRow.y + PORT_Y} x2={connect.x} y2={connect.y}
+            stroke="var(--primary)" strokeWidth="1.8" strokeDasharray="5 4"
+          />
+        )}
+      </svg>
+      {rows.map((row) => (
+        <div
+          key={row.key}
+          data-node-key={row.key}
+          className="wf-node"
+          style={{
+            left: row.x,
+            top: row.y,
+            width: NODE_W,
+            borderColor: selectedKey === row.key ? "var(--primary)" : undefined,
+            boxShadow: selectedKey === row.key ? "0 0 0 2px var(--primary-soft)" : undefined,
+          }}
+          onPointerDown={(e) => onNodePointerDown(e, row)}
+        >
+          <div
+            data-input-key={row.key}
+            data-testid={`port-in-${row.key}`}
+            className="wf-port wf-port-in"
+            title="Drop connection here"
+          />
+          <div className="wf-node-title">{row.id.trim() || "unnamed step"}</div>
+          <div className="wf-node-type">{row.type.trim() || "—"}</div>
+          <div
+            data-port="out"
+            data-testid={`port-out-${row.key}`}
+            className="wf-port wf-port-out"
+            title="Drag to connect to another step"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onSelect(row.key);
+              const p = toCanvas(e.clientX, e.clientY);
+              setConnect({ fromKey: row.key, x: p.x, y: p.y });
+            }}
+          />
+        </div>
+      ))}
+      {rows.length === 0 && (
+        <p className="muted" style={{ position: "absolute", left: 16, top: 12 }}>Add a step to begin.</p>
       )}
     </div>
   );

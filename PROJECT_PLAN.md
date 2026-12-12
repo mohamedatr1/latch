@@ -14,7 +14,7 @@ document is locally reproducible.
 | 2 | Schema, Alembic migrations, state machine | VERIFIED — `alembic upgrade head / downgrade base / upgrade head` from empty DB; unit tests for transitions |
 | 3 | Durable queue, leases, fencing, workers | VERIFIED — integration tests: concurrent claiming (10 workers, no double-claim), lease expiry + fencing rejection, heartbeat path via worker runtime |
 | 4 | Execution, retries, cancellation, recovery | VERIFIED — transient/permanent/timeout/dead-letter/cancel/manual-retry/deadline tests; subprocess kill-and-recover (`scripts/failure_injection.py` → COMPLETED on attempt 2, fencing 1→2) |
-| 5 | API + Python SDK | VERIFIED — 75-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
+| 5 | API + Python SDK | VERIFIED — 89-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
 | 6 | CLI | VERIFIED — exercised live: health/runs/queue/workers/diagnostics/get, `--json` before/after subcommand |
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
@@ -23,7 +23,7 @@ document is locally reproducible.
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **75 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **89 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (5/5 UI steps, screenshot in `.local/`)

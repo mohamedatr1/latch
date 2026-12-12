@@ -1206,6 +1206,40 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
     return counts
 
 
+def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+    """SSRF guard for outbound webhook/Slack targets.
+
+    Link-local/reserved/multicast destinations (cloud metadata endpoints)
+    are always blocked. Private/loopback destinations are blocked unless
+    ``allow_private`` is set (local development receivers).
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host:
+        return "missing host"
+    if host in {"metadata.google.internal", "metadata"}:
+        return "cloud metadata host"
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        return f"cannot resolve host: {exc}"
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return f"{ip} is a blocked range (metadata/link-local/reserved)"
+        if not allow_private and (ip.is_private or ip.is_loopback):
+            return f"{ip} is private/loopback (set LATCH_WEBHOOK_ALLOW_PRIVATE=true to allow)"
+    return None
+
+
 def _sign_webhook(secret: str | None, body: bytes) -> str | None:
     if not secret:
         return None
@@ -1225,6 +1259,7 @@ def _deliver_notifications(
     smtp_from: str,
     smtp_use_tls: bool,
     timeout_seconds: float,
+    webhook_allow_private: bool = False,
 ) -> int:
     """Deliver one outbox event to the tenant's notification channels.
 
@@ -1245,6 +1280,10 @@ def _deliver_notifications(
         if events and row.event_type not in events and "*" not in events:
             continue
         try:
+            if channel.kind in ("webhook", "slack"):
+                blocked = url_block_reason(channel.target, allow_private=webhook_allow_private)
+                if blocked:
+                    raise RuntimeError(f"target blocked by SSRF guard: {blocked}")
             if channel.kind == "webhook":
                 headers = {"Content-Type": "application/json", "X-Latch-Event": row.event_type}
                 sig = _sign_webhook(channel.secret, body)
@@ -1304,6 +1343,7 @@ def publish_outbox(
     smtp_password: str | None = None,
     smtp_from: str = "latch@localhost",
     smtp_use_tls: bool = True,
+    webhook_allow_private: bool = False,
 ) -> int:
     """Deliver due outbox rows.
 
@@ -1346,6 +1386,7 @@ def publish_outbox(
             smtp_from=smtp_from,
             smtp_use_tls=smtp_use_tls,
             timeout_seconds=timeout_seconds,
+            webhook_allow_private=webhook_allow_private,
         )
 
     client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
@@ -1378,6 +1419,14 @@ def publish_outbox(
             if signature:
                 headers["X-Latch-Signature"] = signature
             assert webhook_url is not None
+            blocked_reason = url_block_reason(webhook_url, allow_private=webhook_allow_private)
+            if blocked_reason:
+                row.last_error = f"webhook target blocked by SSRF guard: {blocked_reason}"
+                if row.attempts >= webhook_max_attempts:
+                    row.status = "FAILED"
+                else:
+                    row.next_attempt_at = now + timedelta(seconds=30)
+                continue
             try:
                 resp = client.post(webhook_url, content=body, headers=headers)
                 if 200 <= resp.status_code < 300:

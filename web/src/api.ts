@@ -14,7 +14,17 @@ import type {
 } from "./types";
 
 const BASE: string = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8000";
-const TOKEN_KEY = "latch_token";
+
+/**
+ * Browser authentication is cookie-based: the server sets an HttpOnly
+ * `latch_session` cookie at login; this module never stores bearer tokens
+ * in web storage. Mutating requests echo the readable `latch_csrf` cookie
+ * as X-CSRF-Token (double-submit pattern enforced server-side).
+ */
+function csrfTokenFromCookie(): string | null {
+  const match = document.cookie.match(/(?:^|;\s*)latch_csrf=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -28,33 +38,19 @@ export class ApiError extends Error {
   }
 }
 
-export function getToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setToken(token: string | null): void {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const token = getToken();
   const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (method !== "GET" && method !== "HEAD") {
+    const csrf = csrfTokenFromCookie();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let resp: Response;
   try {
     resp = await fetch(`${BASE}${path}`, {
       method,
       headers,
+      credentials: "include", // send the HttpOnly session cookie
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -64,10 +60,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data: unknown = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: unknown } }).error;
-    if (resp.status === 401 && token && !path.includes("/auth/")) {
-      setToken(null);
-      window.location.hash = "";
-      if (window.location.pathname !== "/login") window.location.replace("/login");
+    if (resp.status === 401 && !path.includes("/auth/") && window.location.pathname !== "/login") {
+      window.location.replace("/login");
     }
     throw new ApiError(resp.status, err?.code ?? "HTTP_ERROR", err?.message ?? resp.statusText, err?.details ?? null);
   }

@@ -677,7 +677,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
             db.flush()
             ok_id = row_ok.id
             _ = row_fail.id
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/ok", webhook_secret=secret)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/ok",
+                webhook_secret=secret,
+                webhook_allow_private=True,
+            )
             db.commit()
             # rows published by the /ok pass only affects rows delivered there;
             # both rows went to /ok in this pass, so deliver fail separately below.
@@ -700,7 +705,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
             )
             db.commit()
             fail2_id = row2.id
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/fail",
+                webhook_max_attempts=2,
+                webhook_allow_private=True,
+            )
             db.commit()
             db.expire_all()
             got2 = db.get(OutboxEvent, fail2_id)
@@ -711,7 +721,12 @@ def test_webhook_delivery_success_failure_and_exhaustion(tenant_a):
                 .values(next_attempt_at=engine.db_now(db))
             )
             db.commit()
-            engine.publish_outbox(db, webhook_url=f"http://127.0.0.1:{port}/fail", webhook_max_attempts=2)
+            engine.publish_outbox(
+                db,
+                webhook_url=f"http://127.0.0.1:{port}/fail",
+                webhook_max_attempts=2,
+                webhook_allow_private=True,
+            )
             db.commit()
             db.expire_all()
             got2 = db.get(OutboxEvent, fail2_id)
@@ -805,5 +820,152 @@ async def test_signal_timeout_fail_fails_run(tenant_a):
         act = next(a for a in activities(db, run.id) if a.activity_id == "approve")
         assert act.status == "FAILED" and act.error_code == "SIGNAL_TIMEOUT"
         assert get_run(db, run.id).status == "FAILED"
+    finally:
+        db.close()
+
+
+async def test_worker_impersonation_rejected(tenant_a):
+    """A different worker (or wrong fencing token) cannot complete/fail a
+    task claimed by someone else — forged worker_id writes are lease_lost."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        claimed = engine.claim_activity(db, worker_id="worker-legit", tenant_id=tenant_id, lease_seconds=60)
+        db.commit()
+        assert claimed is not None
+
+        forged = engine.complete_activity(
+            db, claimed.activity_pk, "worker-attacker", claimed.fencing_token, {"x": 1}
+        )
+        db.commit()
+        assert forged == "lease_lost"
+
+        wrong_token = engine.complete_activity(
+            db, claimed.activity_pk, "worker-legit", claimed.fencing_token + 99, {"x": 1}
+        )
+        db.commit()
+        assert wrong_token == "lease_lost"
+
+        forged_fail = engine.fail_activity(
+            db,
+            claimed.activity_pk,
+            "worker-attacker",
+            claimed.fencing_token,
+            error="sabotage",
+            error_code="X",
+            classification="permanent",
+        )
+        db.commit()
+        assert forged_fail == "lease_lost"
+
+        act = activities(db, run.id)[0]
+        assert act.status == "RUNNING" and act.worker_id == "worker-legit"
+
+        legit = engine.complete_activity(
+            db, claimed.activity_pk, "worker-legit", claimed.fencing_token, {"x": 1}
+        )
+        db.commit()
+        assert legit == "completed"
+    finally:
+        db.close()
+
+
+async def test_claim_rolls_back_cleanly(tenant_a):
+    """An uncommitted claim transaction leaves the task READY and the
+    fencing token unchanged (no phantom attempts after rollback)."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+
+    db = get_session_factory()()
+    try:
+        definition = define(db, tenant_id)
+        run, _ = start(db, tenant_id, definition)
+        run_id = run.id
+        claimed = engine.claim_activity(db, worker_id="worker-x", tenant_id=tenant_id, lease_seconds=60)
+        assert claimed is not None
+        db.rollback()  # never committed
+    finally:
+        db.close()
+    db = get_session_factory()()
+    try:
+        act = activities(db, run_id)[0]
+        assert act.status == "READY"
+        assert act.attempt == 0
+        assert act.fencing_token == 0
+        assert act.worker_id is None
+    finally:
+        db.close()
+
+
+async def test_effect_once_after_crash_between_effect_and_completion(tenant_a):
+    """Worker performs the external effect, then 'crashes' (transient error)
+    before completion is recorded. On redelivery the handler's idempotency
+    key returns the original effect — exactly one charge exists."""
+    tenant_id = tenant_a[0]
+    from latch.db import get_session_factory
+    from latch.domain import TransientError
+    from latch.handlers import builtin_handlers
+
+    ledger: dict[str, dict] = {}
+    registry = builtin_handlers()
+
+    async def charge(input_data, ctx):
+        key = f"{ctx.run_id}:{ctx.activity_id}"
+        if key not in ledger:
+            ledger[key] = {"charge_id": f"ch_{len(ledger) + 1}", "amount": input_data.get("amount_cents")}
+        if ctx.attempt == 1:
+            raise TransientError("crash after effect, before recording completion")
+        return ledger[key]
+
+    registry.register("pay", charge)
+    db = get_session_factory()()
+    try:
+        definition = define(
+            db,
+            tenant_id,
+            activities=[
+                {
+                    "id": "pay",
+                    "type": "pay",
+                    "input": {"amount_cents": 500},
+                    "max_attempts": 3,
+                    "retry": {
+                        "initial_delay_seconds": 0,
+                        "max_delay_seconds": 0,
+                        "multiplier": 1,
+                        "jitter": 0,
+                    },
+                },
+            ],
+        )
+        run, _ = start(db, tenant_id, definition)
+    finally:
+        db.close()
+    worker = make_worker(registry=registry, tenant_id=tenant_id)
+    for _ in range(3):
+        await drain_worker(worker)
+        db = get_session_factory()()
+        try:
+            act = activities(db, run.id)[0]
+            if act.status == "RETRYING":
+                db.execute(
+                    update(ActivityRun)
+                    .where(ActivityRun.id == act.id)
+                    .values(next_attempt_at=engine.db_now(db))
+                )
+                db.commit()
+        finally:
+            db.close()
+    db = get_session_factory()()
+    try:
+        assert get_run(db, run.id).status == "COMPLETED"
+        assert len(ledger) == 1  # exactly one external effect happened
+        act = activities(db, run.id)[0]
+        assert act.output["charge_id"] == next(iter(ledger.values()))["charge_id"]
+        assert act.attempt == 2
     finally:
         db.close()

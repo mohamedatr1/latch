@@ -66,10 +66,17 @@ const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"]);
 export class LatchClient {
   private readonly baseUrl: string;
   private token: string | null;
+  private readonly maxRetries: number;
+  private readonly retryBackoffMs: number;
 
-  constructor(baseUrl = "http://localhost:8000", opts: { apiKey?: string; token?: string } = {}) {
+  constructor(
+    baseUrl = "http://localhost:8000",
+    opts: { apiKey?: string; token?: string; maxRetries?: number; retryBackoffMs?: number } = {},
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = opts.apiKey ?? opts.token ?? null;
+    this.maxRetries = Math.max(0, opts.maxRetries ?? 2);
+    this.retryBackoffMs = opts.retryBackoffMs ?? 200;
   }
 
   setToken(token: string): void {
@@ -80,11 +87,29 @@ export class LatchClient {
     const headers: Record<string, string> = {};
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    // Retry transient failures (network errors, 5xx) with backoff; never 4xx.
+    let resp: Response | undefined;
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      try {
+        resp = await fetch(`${this.baseUrl}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt >= this.maxRetries) throw err;
+        await new Promise((r) => setTimeout(r, this.retryBackoffMs * 2 ** attempt));
+        continue;
+      }
+      if (resp.status >= 500 && attempt < this.maxRetries) {
+        await new Promise((r) => setTimeout(r, this.retryBackoffMs * 2 ** attempt));
+        continue;
+      }
+      break;
+    }
+    if (!resp) throw lastError instanceof Error ? lastError : new Error("request failed");
     if (resp.status === 204) return undefined as T;
     const data: unknown = await resp.json().catch(() => ({}));
     if (!resp.ok) {

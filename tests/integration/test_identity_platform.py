@@ -58,8 +58,36 @@ def test_mfa_setup_login_and_verify(client, tenant_a, monkeypatch):
     assert me.status_code == 200 and me.json()["user"]["email"] == "admin@acme.test"
 
 
+def _b64u(data: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
 def _stub_idp():
-    received = {}
+    """Stub IdP issuing RS256 ID tokens signed with a generated RSA key."""
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.hazmat.primitives.hashes import SHA256
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    received: dict = {"expected_nonce": None}
+
+    def mint_id_token(issuer: str) -> str:
+        now = int(time.time())
+        header = {"alg": "RS256", "typ": "JWT", "kid": "test-key-1"}
+        claims = {
+            "iss": issuer,
+            "aud": "latch",
+            "sub": "user-1",
+            "email": "oidc@acme.test",
+            "email_verified": True,
+            "iat": now,
+            "exp": now + 600,
+            "nonce": received["expected_nonce"],
+        }
+        signing_input = f"{_b64u(json.dumps(header).encode())}.{_b64u(json.dumps(claims).encode())}"
+        signature = key.sign(signing_input.encode(), padding.PKCS1v15(), SHA256())
+        return f"{signing_input}.{_b64u(signature)}"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -73,15 +101,37 @@ def _stub_idp():
             self.end_headers()
             self.wfile.write(body)
 
+        def _base(self):
+            return f"http://127.0.0.1:{self.server.server_address[1]}"
+
         def do_GET(self):
-            base = f"http://127.0.0.1:{self.server.server_address[1]}"
+            base = self._base()
             if self.path.endswith("/.well-known/openid-configuration"):
                 self._send(
                     200,
                     {
+                        "issuer": base,
                         "authorization_endpoint": f"{base}/authorize",
                         "token_endpoint": f"{base}/token",
                         "userinfo_endpoint": f"{base}/userinfo",
+                        "jwks_uri": f"{base}/jwks",
+                    },
+                )
+            elif self.path == "/jwks":
+                pub = key.public_key().public_numbers()
+                self._send(
+                    200,
+                    {
+                        "keys": [
+                            {
+                                "kty": "RSA",
+                                "kid": "test-key-1",
+                                "use": "sig",
+                                "alg": "RS256",
+                                "n": _b64u(pub.n.to_bytes((pub.n.bit_length() + 7) // 8, "big")),
+                                "e": _b64u(pub.e.to_bytes((pub.e.bit_length() + 7) // 8, "big")),
+                            }
+                        ]
                     },
                 )
             elif self.path == "/userinfo":
@@ -93,7 +143,14 @@ def _stub_idp():
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
             received["token_body"] = self.rfile.read(length).decode()
-            self._send(200, {"access_token": "oidc-access-token", "token_type": "Bearer"})
+            self._send(
+                200,
+                {
+                    "access_token": "oidc-access-token",
+                    "id_token": mint_id_token(self._base()),
+                    "token_type": "Bearer",
+                },
+            )
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -123,19 +180,24 @@ def test_oidc_full_flow_with_stub_idp(client, tenant_a):
             assert redirect.status_code == 302
             location = redirect.headers["location"]
             assert "/authorize" in location
-            state = parse_qs(urlparse(location).query)["state"][0]
+            query = parse_qs(urlparse(location).query)
+            state = query["state"][0]
+            received["expected_nonce"] = query["nonce"][0]
+            assert query["code_challenge_method"] == ["S256"]
 
             callback = c.get("/api/v1/auth/oidc/callback", params={"code": "auth-code-1", "state": state})
             assert callback.status_code == 302, callback.text
-            target = callback.headers["location"]
-            assert target.startswith("http://localhost:4173/auth/callback?token=")
-            token = parse_qs(urlparse(target).query)["token"][0]
-            me = c.get("/api/v1/me", headers=auth(token))
+            # Clean redirect: no token in the URL; session rides the cookie.
+            assert callback.headers["location"] == "http://localhost:4173/"
+            assert "token=" not in callback.headers["location"]
+            set_cookies = callback.headers.get_list("set-cookie")
+            assert any(x.startswith("latch_session=") and "HttpOnly" in x for x in set_cookies)
+            me = c.get("/api/v1/me")  # cookie-only, no Authorization header
             assert me.status_code == 200
             assert me.json()["user"]["email"] == "oidc@acme.test"
             assert me.json()["user"]["role"] == "viewer"  # auto-provisioned least-privilege
             assert "grant_type=authorization_code" in received["token_body"]
-            assert received["userinfo_auth"] == "Bearer oidc-access-token"
+            assert "code_verifier=" in received["token_body"]
     finally:
         server.shutdown()
 
@@ -363,7 +425,11 @@ async def test_notification_channels_deliver(client, tenant_a, monkeypatch):
         db = get_session_factory()()
         try:
             delivered_rows = engine_mod.publish_outbox(
-                db, smtp_host="smtp.local", smtp_port=587, smtp_from="latch@acme.test"
+                db,
+                smtp_host="smtp.local",
+                smtp_port=587,
+                smtp_from="latch@acme.test",
+                webhook_allow_private=True,
             )
             db.commit()
         finally:

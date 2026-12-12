@@ -39,18 +39,34 @@ def log(msg: str) -> None:
     print(f"[browser-e2e] {msg}", flush=True)
 
 
-def wait_http(url: str, timeout: float = 60) -> None:
+def wait_http(url: str, timeout: float = 60, expect_json_status: bool = False) -> None:
     deadline = time.time() + timeout
     last: Exception | None = None
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(url, timeout=3) as resp:
                 if resp.status == 200:
+                    if expect_json_status:
+                        body = resp.read().decode("utf-8", "replace")
+                        if '"status"' not in body:
+                            raise RuntimeError(f"unexpected body (wrong server?): {body[:80]}")
                     return
         except Exception as exc:  # noqa: BLE001 - retry loop
             last = exc
         time.sleep(0.5)
     raise RuntimeError(f"Timed out waiting for {url}: {last}")
+
+
+def free_port(exclude: set[int]) -> int:
+    import socket
+
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in exclude:
+            return port
+    raise RuntimeError("could not find a free port")
 
 
 def kill(proc: subprocess.Popen | None) -> None:
@@ -109,7 +125,14 @@ def main() -> int:
     import psycopg
     from playwright.sync_api import sync_playwright
 
+    global API_PORT, WEB_PORT
     procs: list[subprocess.Popen] = []
+    # Dynamic ports: fixed ports accumulate zombie listeners from earlier
+    # runs on this machine and silently shadow the real servers.
+    API_PORT = free_port({WEB_PORT})
+    WEB_PORT = free_port({API_PORT})
+    EVIDENCE["api_port"] = API_PORT
+    EVIDENCE["web_port"] = WEB_PORT
     ensure_port_free(API_PORT)
     ensure_port_free(WEB_PORT)
     db_url = f"postgresql+psycopg://latch@127.0.0.1:5433/{DB_NAME}"
@@ -151,10 +174,14 @@ def main() -> int:
             "LATCH_PORT": str(API_PORT),
             "LATCH_CORS_ORIGINS": f"http://127.0.0.1:{WEB_PORT},http://localhost:{WEB_PORT}",
         }
+        api_log_path = ROOT / ".local" / "e2e-api.log"
+        api_log_path.parent.mkdir(parents=True, exist_ok=True)
+        api_log_file = open(api_log_path, "w", encoding="utf-8")  # noqa: SIM115 - kept open for the subprocess
         procs.append(
             subprocess.Popen(
                 [
                     sys.executable,
+                    "-u",
                     "-m",
                     "uvicorn",
                     "latch.main:app",
@@ -165,11 +192,11 @@ def main() -> int:
                 ],
                 cwd=str(ROOT),
                 env=api_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=api_log_file,
+                stderr=api_log_file,
             )
         )
-        wait_http(f"http://127.0.0.1:{API_PORT}/health/ready")
+        wait_http(f"http://127.0.0.1:{API_PORT}/health/ready", expect_json_status=True)
 
         procs.append(
             subprocess.Popen(
@@ -182,7 +209,17 @@ def main() -> int:
         )
         procs.append(
             subprocess.Popen(
-                ["npm.cmd" if os.name == "nt" else "npm", "run", "preview"],
+                [
+                    "npm.cmd" if os.name == "nt" else "npm",
+                    "run",
+                    "preview",
+                    "--",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(WEB_PORT),
+                    "--strictPort",
+                ],
                 cwd=str(ROOT / "web"),
                 env=os.environ,
                 stdout=subprocess.DEVNULL,
@@ -332,6 +369,10 @@ def main() -> int:
         traceback.print_exc()
         EVIDENCE["passed"] = False
         EVIDENCE["error"] = str(exc)
+        with suppress(Exception):
+            EVIDENCE["api_log_tail"] = (ROOT / ".local" / "e2e-api.log").read_text(
+                encoding="utf-8", errors="replace"
+            )[-2500:]
     finally:
         for proc in reversed(procs):
             kill(proc)

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, getToken, setToken } from "./api";
+import { api } from "./api";
 import type { Me } from "./types";
 
 interface AuthState {
@@ -17,21 +17,20 @@ interface AuthState {
 
 const Ctx = createContext<AuthState | null>(null);
 
+/**
+ * Browser auth is server-managed: the API sets an HttpOnly session cookie
+ * at login. This module never sees or stores a bearer token — identity
+ * comes from `GET /me` with the cookie attached by the browser.
+ */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(getToken()));
+  const [loading, setLoading] = useState<boolean>(true);
 
   const refresh = useCallback(async () => {
-    if (!getToken()) {
-      setMe(null);
-      setLoading(false);
-      return;
-    }
     try {
       const data = await api.me();
       setMe(data);
     } catch {
-      setToken(null);
       setMe(null);
     } finally {
       setLoading(false);
@@ -53,17 +52,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (resp.mfa_required && resp.mfa_ticket) {
       return { mfaTicket: resp.mfa_ticket };
     }
-    if (!resp.access_token || !resp.tenant || !resp.user) {
+    if (!resp.tenant || !resp.user) {
       throw new Error("Unexpected login response");
     }
-    setToken(resp.access_token);
     setMe({ tenant: resp.tenant, user: resp.user });
     return null;
   }, []);
 
   const bootstrap = useCallback(async (b: { tenant_name: string; tenant_slug: string; admin_email: string; password: string }) => {
     const resp = await api.bootstrap(b);
-    setToken(resp.access_token);
     setMe({ tenant: resp.tenant, user: resp.user });
   }, []);
 
@@ -71,9 +68,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.logout();
     } catch {
-      /* token cleared locally regardless */
+      /* local state is cleared regardless */
     }
-    setToken(null);
     setMe(null);
   }, []);
 

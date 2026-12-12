@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, ApiError, setToken } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { Field } from "../components";
 import { IconLogo } from "../icons";
@@ -61,8 +61,7 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      const resp = await api.mfaVerify(mfaTicket, mfaCode.trim());
-      setToken(resp.access_token);
+      await api.mfaVerify(mfaTicket, mfaCode.trim()); // server sets the session cookie
       await refresh();
       navigate("/");
     } catch (err) {

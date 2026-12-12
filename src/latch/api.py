@@ -14,8 +14,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -64,6 +63,28 @@ from latch.observability import (
     log_event,
     new_correlation_id,
 )
+from latch.schemas import (
+    ApiKeyIn,
+    BootstrapIn,
+    ChangePasswordIn,
+    DefinitionIn,
+    LoginIn,
+    MfaCodeIn,
+    MfaDisableIn,
+    MfaVerifyIn,
+    NotificationIn,
+    PlatformPatchIn,
+    PlatformTenantIn,
+    QuotasIn,
+    RetentionIn,
+    RollbackIn,
+    ScheduleIn,
+    SchedulePatchIn,
+    SignalDeliverIn,
+    SignalIn,
+    StartRunIn,
+    UserIn,
+)
 from latch.security import (
     Principal,
     hash_password,
@@ -71,6 +92,20 @@ from latch.security import (
     new_api_key,
     new_session_token,
     verify_password,
+)
+from latch.serializers import (
+    _iso,
+    activity_out,
+    definition_out,
+    event_out,
+    key_out,
+    outbox_out,
+    paginate,
+    run_out,
+    schedule_out,
+    tenant_out,
+    user_out,
+    worker_out,
 )
 from latch.totp import decrypt_secret, encrypt_secret, generate_secret, otpauth_uri
 from latch.totp import verify as totp_verify
@@ -97,329 +132,19 @@ def _err(status: int, code: str, message: str, details: Any = None) -> ApiError:
 # ---------------------------------------------------------------------------
 
 
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat() if dt else None
-
-
-def tenant_out(t: Tenant) -> dict:
-    return {"id": str(t.id), "name": t.name, "slug": t.slug, "created_at": _iso(t.created_at)}
-
-
-def user_out(u: User) -> dict:
-    return {
-        "id": str(u.id),
-        "tenant_id": str(u.tenant_id),
-        "email": u.email,
-        "role": u.role,
-        "is_active": u.is_active,
-        "is_platform_admin": bool(getattr(u, "is_platform_admin", False)),
-        "created_at": _iso(u.created_at),
-    }
-
-
-def definition_out(d: WorkflowDefinition) -> dict:
-    acts = d.definition.get("activities", [])
-    return {
-        "id": str(d.id),
-        "tenant_id": str(d.tenant_id),
-        "workflow_id": d.workflow_id,
-        "version": d.version,
-        "name": d.name,
-        "description": d.description,
-        "timeout_seconds": d.timeout_seconds,
-        "definition": d.definition,
-        "hash": d.definition_hash,
-        "activity_count": len(acts),
-        "created_at": _iso(d.created_at),
-    }
-
-
-def activity_out(a: ActivityRun) -> dict:
-    return {
-        "id": str(a.id),
-        "activity_id": a.activity_id,
-        "type": a.activity_type,
-        "status": a.status,
-        "attempt": a.attempt,
-        "max_attempts": a.max_attempts,
-        "depends_on": a.depends_on,
-        "input": a.input,
-        "output": a.output,
-        "error": a.error,
-        "error_code": a.error_code,
-        "worker_id": a.worker_id,
-        "fencing_token": a.fencing_token,
-        "timeout_seconds": a.timeout_seconds,
-        "next_attempt_at": _iso(a.next_attempt_at),
-        "lease_expires_at": _iso(a.lease_expires_at),
-        "created_at": _iso(a.created_at),
-        "updated_at": _iso(a.updated_at),
-        "started_at": _iso(a.started_at),
-        "finished_at": _iso(a.finished_at),
-    }
-
-
-def run_out(r: WorkflowRun, activities: list[ActivityRun] | None = None) -> dict:
-    out = {
-        "id": str(r.id),
-        "tenant_id": str(r.tenant_id),
-        "definition_id": str(r.definition_id),
-        "workflow_id": r.workflow_id,
-        "version": r.version,
-        "status": r.status,
-        "input": r.input,
-        "output": r.output,
-        "error": r.error,
-        "idempotency_key": r.idempotency_key,
-        "cancel_requested": r.cancel_requested,
-        "deadline_at": _iso(r.deadline_at),
-        "created_at": _iso(r.created_at),
-        "started_at": _iso(r.started_at),
-        "finished_at": _iso(r.finished_at),
-        "updated_at": _iso(r.updated_at),
-    }
-    if activities is not None:
-        out["activities"] = [activity_out(a) for a in activities]
-        out["activity_count"] = len(activities)
-    return out
-
-
-def event_out(e: ExecutionEvent) -> dict:
-    return {
-        "id": e.id,
-        "tenant_id": str(e.tenant_id),
-        "run_id": str(e.run_id),
-        "activity_id": e.activity_id,
-        "type": e.event_type,
-        "from_status": e.from_status,
-        "to_status": e.to_status,
-        "actor": e.actor,
-        "worker_id": e.worker_id,
-        "message": e.message,
-        "payload": e.payload,
-        "created_at": _iso(e.created_at),
-    }
-
-
-def worker_out(w: Worker, stale_seconds: int) -> dict:
-    heartbeat_age = None
-    effective = w.status
-    if w.last_heartbeat_at is not None:
-        now = datetime.now(UTC)
-        hb = w.last_heartbeat_at
-        if hb.tzinfo is None:
-            hb = hb.replace(tzinfo=UTC)
-        heartbeat_age = (now - hb).total_seconds()
-        if heartbeat_age > stale_seconds:
-            effective = "stale"
-    return {
-        "worker_id": w.worker_id,
-        "tenant_id": str(w.tenant_id) if w.tenant_id else None,
-        "host": w.host,
-        "pid": w.pid,
-        "concurrency": w.concurrency,
-        "status": effective,
-        "metadata": w.worker_metadata,
-        "last_heartbeat_at": _iso(w.last_heartbeat_at),
-        "started_at": _iso(w.started_at),
-        "heartbeat_age_seconds": heartbeat_age,
-    }
-
-
-def key_out(k: ApiKey) -> dict:
-    return {
-        "id": str(k.id),
-        "name": k.name,
-        "prefix": k.prefix,
-        "role": k.role,
-        "created_at": _iso(k.created_at),
-        "last_used_at": _iso(k.last_used_at),
-        "expires_at": _iso(k.expires_at),
-        "revoked_at": _iso(k.revoked_at),
-        "revoked": k.revoked_at is not None,
-    }
-
-
-def outbox_out(o: OutboxEvent) -> dict:
-    return {
-        "id": str(o.id),
-        "tenant_id": str(o.tenant_id),
-        "aggregate_type": o.aggregate_type,
-        "aggregate_id": o.aggregate_id,
-        "event_type": o.event_type,
-        "payload": o.payload,
-        "status": o.status,
-        "attempts": o.attempts,
-        "next_attempt_at": _iso(o.next_attempt_at),
-        "last_error": o.last_error,
-        "created_at": _iso(o.created_at),
-        "published_at": _iso(o.published_at),
-    }
-
-
-def schedule_out(s: Schedule) -> dict:
-    return {
-        "id": str(s.id),
-        "tenant_id": str(s.tenant_id),
-        "workflow_id": s.workflow_id,
-        "version": s.version,
-        "cron": s.cron_expression,
-        "input": s.input,
-        "enabled": s.enabled,
-        "next_run_at": _iso(s.next_run_at),
-        "last_run_at": _iso(s.last_run_at),
-        "last_run_id": str(s.last_run_id) if s.last_run_id else None,
-        "last_error": s.last_error,
-        "created_at": _iso(s.created_at),
-        "updated_at": _iso(s.updated_at),
-    }
-
-
-def paginate(items: list, total: int, limit: int, offset: int) -> dict:
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
-
-
-# ---------------------------------------------------------------------------
-# Request schemas
-# ---------------------------------------------------------------------------
-
-
-class BootstrapIn(BaseModel):
-    tenant_name: str = Field(min_length=1, max_length=200)
-    tenant_slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    admin_email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=256)
-
-
-class LoginIn(BaseModel):
-    tenant_slug: str
-    email: str
-    password: str
-
-
-class UserIn(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=256)
-    role: str = "viewer"
-
-
-class ApiKeyIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    role: str = "operator"
-    expires_days: int | None = Field(default=None, ge=1, le=3650)
-
-
-class RetryIn(BaseModel):
-    initial_delay_seconds: float | None = None
-    max_delay_seconds: float | None = None
-    multiplier: float | None = None
-    jitter: float | None = None
-
-
-class ActivityIn(BaseModel):
-    id: str
-    type: str
-    depends_on: list[str] = []
-    input: dict[str, Any] = {}
-    timeout_seconds: int = 60
-    max_attempts: int = 3
-    retry: RetryIn | None = None
-
-
-class DefinitionIn(BaseModel):
-    workflow_id: str
-    name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    timeout_seconds: int | None = None
-    activities: list[ActivityIn]
-
-
-class StartRunIn(BaseModel):
-    workflow_id: str
-    version: int | None = None
-    input: dict[str, Any] = {}
-    idempotency_key: str | None = None
-
-
-class ChangePasswordIn(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=8, max_length=256)
-
-
-class ScheduleIn(BaseModel):
-    workflow_id: str
-    version: int | None = None
-    cron: str = Field(min_length=9, max_length=120)
-    input: dict[str, Any] = {}
-
-
-class SchedulePatchIn(BaseModel):
-    enabled: bool
-
-
-class SignalIn(BaseModel):
-    signal: str | None = None
-    payload: dict[str, Any] = {}
-
-
-class RetentionIn(BaseModel):
-    days: int = Field(ge=1, le=3650)
-
-
-class QuotasIn(BaseModel):
-    max_runs_per_day: int | None = Field(default=None, ge=0, le=1_000_000)
-    max_active_runs: int | None = Field(default=None, ge=0, le=1_000_000)
-
-
-class RollbackIn(BaseModel):
-    version: int = Field(ge=1)
-
-
-class MfaCodeIn(BaseModel):
-    code: str = Field(min_length=1, max_length=16)
-
-
-class MfaVerifyIn(BaseModel):
-    ticket: str = Field(min_length=1, max_length=256)
-    code: str = Field(min_length=1, max_length=16)
-
-
-class MfaDisableIn(BaseModel):
-    password: str = Field(min_length=1, max_length=256)
-
-
-class PlatformTenantIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    admin_email: str = Field(min_length=3, max_length=320)
-    admin_password: str = Field(min_length=8, max_length=256)
-
-
-class PlatformPatchIn(BaseModel):
-    suspended: bool
-
-
-class NotificationIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    kind: str = Field(pattern=r"^(webhook|slack|email)$")
-    target: str = Field(min_length=3, max_length=500)
-    secret: str | None = Field(default=None, max_length=500)
-    events: list[str] = []
-
-
-class SignalDeliverIn(BaseModel):
-    payload: dict[str, Any] = {}
-
-
-# ---------------------------------------------------------------------------
-# App factory
-# ---------------------------------------------------------------------------
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     configure_tracing("latch-api")
+    if settings.environment == "production":
+        if "*" in settings.cors_origins:
+            raise RuntimeError("wildcard CORS origins are refused in production (LATCH_CORS_ORIGINS)")
+        if not settings.cookie_secure:
+            log_event(logger, 30, "config.production_cookie_not_secure")
+        if not settings.totp_encryption_configured:
+            log_event(logger, 30, "config.production_mfa_not_configured")
+        if settings.webhook_url and not settings.webhook_secret:
+            log_event(logger, 30, "config.production_webhook_unsigned")
     app = FastAPI(title="Latch", version="1.0.0", description="Durable workflow execution engine")
     app.state.settings = settings
     buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -430,7 +155,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Correlation-ID",
+            "X-CSRF-Token",
+        ],
     )
 
     # -- middleware ------------------------------------------------------
@@ -504,6 +235,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if request.url.path.startswith("/api/v1/auth") or request.url.path == "/api/v1/me":
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # -- error handling ----------------------------------------------------
@@ -557,30 +291,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             session.close()
 
-    def principal(request: Request, db: Session = Depends(get_db)) -> Principal:
-        auth = request.headers.get("Authorization", "")
-        if not auth.lower().startswith("bearer "):
-            raise _err(401, "UNAUTHENTICATED", "missing bearer token")
-        token = auth[7:].strip()
-        if not token:
-            raise _err(401, "UNAUTHENTICATED", "empty bearer token")
+    _CSRF_EXEMPT_PATHS = {
+        "/api/v1/auth/login",
+        "/api/v1/auth/bootstrap",
+        "/api/v1/auth/mfa/verify",
+    }
+
+    def _session_principal(db: Session, token: str) -> Principal:
         token_hash = hash_secret(token)
-        if token.startswith("latch_") and not token.startswith("latch_sess_"):
-            key = db.execute(select(ApiKey).where(ApiKey.key_hash == token_hash)).scalar_one_or_none()
-            if key is None or key.revoked_at is not None:
-                raise _err(401, "UNAUTHENTICATED", "invalid or revoked API key")
-            if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
-                raise _err(401, "UNAUTHENTICATED", "API key expired")
-            tenant = db.get(Tenant, key.tenant_id)
-            if tenant is None:
-                raise _err(401, "UNAUTHENTICATED", "tenant not found")
-            if tenant.suspended_at is not None:
-                raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
-            key.last_used_at = datetime.now(UTC)
-            db.flush()
-            return Principal(
-                tenant_id=key.tenant_id, tenant_slug=tenant.slug, role=key.role, api_key_id=key.id
-            )
         session_row = db.execute(
             select(DbSession).where(DbSession.token_hash == token_hash)
         ).scalar_one_or_none()
@@ -604,6 +322,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             is_platform_admin=bool(getattr(user, "is_platform_admin", False)),
         )
 
+    def principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+        auth = request.headers.get("Authorization", "")
+        cookie_token = request.cookies.get("latch_session")
+        via_cookie = False
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+            if not token:
+                raise _err(401, "UNAUTHENTICATED", "empty bearer token")
+        elif cookie_token:
+            token = cookie_token
+            via_cookie = True
+        else:
+            raise _err(401, "UNAUTHENTICATED", "missing credentials")
+        token_hash = hash_secret(token)
+        if token.startswith("latch_") and not token.startswith("latch_sess_"):
+            key = db.execute(select(ApiKey).where(ApiKey.key_hash == token_hash)).scalar_one_or_none()
+            if key is None or key.revoked_at is not None:
+                raise _err(401, "UNAUTHENTICATED", "invalid or revoked API key")
+            if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
+                raise _err(401, "UNAUTHENTICATED", "API key expired")
+            tenant = db.get(Tenant, key.tenant_id)
+            if tenant is None:
+                raise _err(401, "UNAUTHENTICATED", "tenant not found")
+            if tenant.suspended_at is not None:
+                raise _err(401, "UNAUTHENTICATED", "tenant is suspended")
+            key.last_used_at = datetime.now(UTC)
+            db.flush()
+            return Principal(
+                tenant_id=key.tenant_id, tenant_slug=tenant.slug, role=key.role, api_key_id=key.id
+            )
+        # Session token (Bearer for SDK/API clients, cookie for browsers).
+        if via_cookie:
+            _enforce_csrf(request, token)
+        return _session_principal(db, token)
+
+    def _enforce_csrf(request: Request, session_token: str) -> None:
+        """Double-submit CSRF check for cookie-authenticated mutations.
+
+        Bearer-authenticated requests are exempt (no ambient credentials):
+        an attacker cannot attach them cross-site. Pre-session endpoints
+        (login/bootstrap/MFA-verify) are exempt by path.
+        """
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        if request.url.path in _CSRF_EXEMPT_PATHS:
+            return
+        expected = _csrf_for(session_token)
+        provided = request.headers.get("X-CSRF-Token", "")
+        import secrets as _secrets
+
+        if not provided or not _secrets.compare_digest(provided, expected):
+            raise _err(403, "CSRF_FAILED", "missing or invalid CSRF token")
+
     def require_platform(p: Principal = Depends(principal)) -> Principal:
         if not p.is_platform_admin:
             raise _err(403, "FORBIDDEN", "platform admin role required")
@@ -618,6 +389,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not p.is_admin:
             raise _err(403, "FORBIDDEN", "admin role required")
         return p
+
+    SESSION_COOKIE = "latch_session"
+    CSRF_COOKIE = "latch_csrf"
+
+    def _csrf_for(session_token: str) -> str:
+        return hash_secret(f"csrf:{session_token}")
+
+    def _set_session_cookies(resp: Any, token: str) -> Any:
+        max_age = settings.session_ttl_days * 86400
+        resp.set_cookie(
+            SESSION_COOKIE,
+            token,
+            httponly=True,
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            path="/",
+            max_age=max_age,
+        )
+        resp.set_cookie(
+            CSRF_COOKIE,
+            _csrf_for(token),
+            httponly=False,  # JS must read it to send the double-submit header
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            path="/",
+            max_age=max_age,
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def _clear_session_cookies(resp: Any) -> Any:
+        for name in (SESSION_COOKIE, CSRF_COOKIE):
+            resp.set_cookie(
+                name,
+                "",
+                httponly=name == SESSION_COOKIE,
+                secure=settings.cookie_secure,
+                samesite=settings.cookie_samesite,
+                path="/",
+                max_age=0,
+            )
+        return resp
+
+    def _auth_response(db: Session, tenant: Tenant, user: User, status_code: int = 200) -> JSONResponse:
+        """Session payload PLUS HttpOnly cookie. The JSON access_token stays
+        for SDK/API clients; browsers ignore it and use the cookie."""
+        token = _new_session(db, tenant.id, user.id)
+        # Commit now: with BaseHTTPMiddleware the get_db dependency cleanup
+        # (which commits) can run after the response reaches the client, and
+        # the very next request must already see this session row.
+        db.commit()
+        resp = JSONResponse(
+            {
+                "tenant": tenant_out(tenant),
+                "user": user_out(user),
+                "access_token": token,
+                "token_type": "bearer",
+            },
+            status_code=status_code,
+        )
+        return _set_session_cookies(resp, token)
 
     def _new_session(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
         token = new_session_token()
@@ -687,13 +519,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         db.add(user)
         db.flush()
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user, status_code=201)
 
     @app.post("/api/v1/auth/login")
     def login(body: LoginIn, db: Session = Depends(get_db)):
@@ -720,13 +546,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             db.flush()
             return {"mfa_required": True, "mfa_ticket": ticket}
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user)
 
     @app.post("/api/v1/auth/logout", status_code=204)
     def logout(request: Request, p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -735,7 +555,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if row is not None:
                 row.revoked_at = datetime.now(UTC)
                 db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return _clear_session_cookies(Response(status_code=204))
 
     @app.post("/api/v1/auth/change-password")
     def change_password(
@@ -842,29 +662,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        token = _new_session(db, tenant.id, user.id)
-        return {
-            "tenant": tenant_out(tenant),
-            "user": user_out(user),
-            "access_token": token,
-            "token_type": "bearer",
-        }
+        return _auth_response(db, tenant, user)
 
     # -- OIDC SSO -------------------------------------------------------------
-    _oidc_discovery_cache: dict[str, Any] = {}
-
     def _oidc_configured() -> bool:
         return bool(settings.oidc_issuer_url and settings.oidc_client_id and settings.oidc_redirect_uri)
 
     def _oidc_discovery() -> dict[str, Any]:
-        issuer = (settings.oidc_issuer_url or "").rstrip("/")
-        if issuer not in _oidc_discovery_cache:
-            import httpx as _httpx
+        from latch.oidc import fetch_discovery
 
-            resp = _httpx.get(f"{issuer}/.well-known/openid-configuration", timeout=10)
-            resp.raise_for_status()
-            _oidc_discovery_cache[issuer] = resp.json()
-        return _oidc_discovery_cache[issuer]
+        return fetch_discovery(settings.oidc_issuer_url or "")
 
     @app.get("/api/v1/auth/oidc/configured")
     def oidc_configured():
@@ -874,8 +681,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def oidc_login(tenant_slug: str = Query(...)):
         if not _oidc_configured():
             raise _err(503, "OIDC_NOT_CONFIGURED", "SSO is not configured on this deployment")
+        if settings.environment == "production" and not (settings.oidc_issuer_url or "").startswith(
+            "https://"
+        ):
+            raise _err(503, "OIDC_INSECURE_ISSUER", "OIDC issuer must use HTTPS in production")
+        from latch.oidc import generate_pkce
+
         discovery = _oidc_discovery()
         state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        code_verifier, code_challenge = generate_pkce()
         # get_db-style manual session: this handler has no db dependency by design.
         session = get_session_factory()()
         try:
@@ -883,6 +698,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 OidcState(
                     state=state,
                     tenant_slug=tenant_slug,
+                    code_verifier=code_verifier,
+                    nonce=nonce,
                     expires_at=datetime.now(UTC) + timedelta(minutes=10),
                 )
             )
@@ -898,6 +715,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "redirect_uri": settings.oidc_redirect_uri,
                 "scope": "openid email profile",
                 "state": state,
+                "nonce": nonce,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
             }
         )
         return RedirectResponse(f"{discovery['authorization_endpoint']}?{params}", status_code=302)
@@ -910,55 +730,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if state_row is None or state_row.expires_at <= datetime.now(UTC):
             raise _err(401, "UNAUTHENTICATED", "invalid or expired SSO state")
         tenant_slug = state_row.tenant_slug
-        db.delete(state_row)
+        code_verifier = state_row.code_verifier
+        expected_nonce = state_row.nonce
+        db.delete(state_row)  # one-time use, whatever happens next
         db.flush()
         import httpx as _httpx
 
+        from latch.oidc import OidcError, verify_id_token
+
         discovery = _oidc_discovery()
-        token_resp = _httpx.post(
-            discovery["token_endpoint"],
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": settings.oidc_redirect_uri,
-                "client_id": settings.oidc_client_id,
-                "client_secret": settings.oidc_client_secret or "",
-            },
-            timeout=15,
-        )
-        token_resp.raise_for_status()
-        access_token = token_resp.json()["access_token"]
-        userinfo_resp = _httpx.get(
-            discovery["userinfo_endpoint"],
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=15,
-        )
-        userinfo_resp.raise_for_status()
-        email = userinfo_resp.json().get("email")
-        if not email:
-            raise _err(401, "UNAUTHENTICATED", "identity provider returned no email")
+        token_data: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": settings.oidc_redirect_uri or "",
+            "client_id": settings.oidc_client_id or "",
+            "client_secret": settings.oidc_client_secret or "",
+        }
+        if code_verifier:
+            token_data["code_verifier"] = code_verifier
+        try:
+            token_resp = _httpx.post(discovery["token_endpoint"], data=token_data, timeout=15)
+            token_resp.raise_for_status()
+            token_payload = token_resp.json()
+        except Exception as exc:
+            raise _err(401, "UNAUTHENTICATED", "token exchange failed") from exc
+        id_token = token_payload.get("id_token")
+        if not id_token:
+            raise _err(401, "UNAUTHENTICATED", "identity provider returned no ID token")
+        try:
+            claims = verify_id_token(
+                id_token,
+                issuer=settings.oidc_issuer_url or "",
+                client_id=settings.oidc_client_id or "",
+                nonce=expected_nonce,
+            )
+        except OidcError as exc:
+            raise _err(401, "UNAUTHENTICATED", f"ID token verification failed: {exc}") from exc
+        issuer = claims.get("iss") or (settings.oidc_issuer_url or "")
+        subject = claims.get("sub")
+        email = claims.get("email")
+        email_verified = claims.get("email_verified") is True
+
         tenant = db.execute(select(Tenant).where(Tenant.slug == tenant_slug)).scalar_one_or_none()
         if tenant is None or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "tenant not found or suspended")
+
+        # Stable identity mapping first: (issuer, subject) is authoritative.
         user = db.execute(
-            select(User).where(User.tenant_id == tenant.id, User.email == email)
+            select(User).where(User.oidc_issuer == issuer, User.oidc_subject == subject)
         ).scalar_one_or_none()
+        if user is not None and user.tenant_id != tenant.id:
+            raise _err(401, "UNAUTHENTICATED", "identity belongs to a different tenant")
+        if user is None and email and email_verified:
+            # Email association is only safe for verified addresses.
+            existing = db.execute(
+                select(User).where(User.tenant_id == tenant.id, User.email == email)
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing.oidc_subject not in (None, subject):
+                    raise _err(403, "FORBIDDEN", "identity already linked to a different subject")
+                existing.oidc_issuer = issuer
+                existing.oidc_subject = subject
+                user = existing
+                db.flush()
         if user is None:
             if not settings.oidc_auto_provision:
                 raise _err(403, "FORBIDDEN", "no local user for this identity; ask an admin to create one")
+            if not email:
+                raise _err(401, "UNAUTHENTICATED", "identity provider returned no email")
             user = User(
                 tenant_id=tenant.id,
                 email=email,
                 password_hash=hash_password(secrets.token_urlsafe(32)),
-                role="viewer",
+                role="viewer",  # provisioning never grants privilege
+                oidc_issuer=issuer,
+                oidc_subject=subject,
             )
             db.add(user)
-            db.flush()
+            try:
+                db.flush()
+            except Exception as exc:
+                db.rollback()
+                raise _err(403, "FORBIDDEN", "could not provision user for this identity") from exc
         if not user.is_active:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         token = _new_session(db, tenant.id, user.id)
         db.flush()
-        return RedirectResponse(f"{settings.frontend_url}/auth/callback?token={token}", status_code=302)
+        # Clean redirect: session rides in the HttpOnly cookie, never the URL.
+        resp = RedirectResponse(f"{settings.frontend_url}/", status_code=302)
+        return _set_session_cookies(resp, token)
 
     @app.get("/api/v1/me")
     def me(p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -1066,7 +926,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row.revoked_at is None:
             row.revoked_at = datetime.now(UTC)
             db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- workflow definitions -----------------------------------------------------
     @app.post("/api/v1/workflow-definitions", status_code=201)
@@ -1409,7 +1269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = _get_tenant_schedule(db, p, schedule_id)
         db.delete(row)
         db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- operations -------------------------------------------------------------------
     @app.get("/api/v1/workers")
@@ -1636,6 +1496,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(
                 422, "VALIDATION_ERROR", "email notifications require LATCH_SMTP_HOST to be configured"
             )
+        if body.kind in ("webhook", "slack"):
+            allow_private = settings.webhook_allow_private or settings.environment != "production"
+            reason = engine.url_block_reason(body.target, allow_private=allow_private)
+            if reason:
+                raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(
             tenant_id=p.tenant_id,
             name=body.name,
@@ -1675,7 +1540,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(404, "NOT_FOUND", "notification channel not found")
         db.delete(row)
         db.flush()
-        return JSONResponse(status_code=204, content=None)
+        return Response(status_code=204)
 
     # -- approvals inbox ------------------------------------------------------------
     @app.get("/api/v1/signals/pending")
@@ -1803,5 +1668,4 @@ def check_db() -> bool:
         return False
 
 
-# Engine handle for tooling/tests.
 __all__ = ["create_app", "get_engine"]

@@ -1,6 +1,5 @@
-import { useEffect, type ReactNode } from "react";
-import { Navigate, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
-import { setToken } from "./api";
+import type { ReactNode } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout, Spinner } from "./components";
 import LoginPage from "./pages/Login";
@@ -21,27 +20,10 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function AuthCallbackPage() {
-  const [params] = useSearchParams();
-  const navigate = useNavigate();
-  const { refresh } = useAuth();
-  useEffect(() => {
-    const token = params.get("token");
-    if (token) {
-      setToken(token);
-      void refresh().then(() => navigate("/", { replace: true }));
-    } else {
-      navigate("/login", { replace: true });
-    }
-  }, [params, navigate, refresh]);
-  return <Spinner label="Signing you in…" />;
-}
-
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route
         element={
           <RequireAuth>
