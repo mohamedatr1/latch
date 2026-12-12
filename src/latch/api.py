@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from latch.cron import CronSchedule
+from latch.httpsec import url_block_reason
 
 try:  # OpenTelemetry is optional; no-op tracer when not configured.
     from opentelemetry import trace as _otel_trace  # type: ignore
@@ -137,10 +138,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging(settings.log_level)
     configure_tracing("latch-api")
     if settings.environment == "production":
+        # Fail closed: refuse to start with unsafe production auth config.
+        problems: list[str] = []
         if "*" in settings.cors_origins:
-            raise RuntimeError("wildcard CORS origins are refused in production (LATCH_CORS_ORIGINS)")
+            problems.append("wildcard CORS origins (LATCH_CORS_ORIGINS)")
         if not settings.cookie_secure:
-            log_event(logger, 30, "config.production_cookie_not_secure")
+            problems.append("session cookie not Secure (LATCH_COOKIE_SECURE)")
+        if settings.cookie_samesite not in ("lax", "strict"):
+            problems.append(f"cookie SameSite must be lax/strict (got {settings.cookie_samesite!r})")
+        if settings.oidc_issuer_url and not settings.oidc_issuer_url.startswith("https://"):
+            problems.append("OIDC issuer must use HTTPS in production")
+        if problems:
+            raise RuntimeError(
+                "refusing to start with unsafe production configuration: " + "; ".join(problems)
+            )
         if not settings.totp_encryption_configured:
             log_event(logger, 30, "config.production_mfa_not_configured")
         if settings.webhook_url and not settings.webhook_secret:
@@ -432,24 +443,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return resp
 
-    def _auth_response(db: Session, tenant: Tenant, user: User, status_code: int = 200) -> JSONResponse:
-        """Session payload PLUS HttpOnly cookie. The JSON access_token stays
-        for SDK/API clients; browsers ignore it and use the cookie."""
+    def _auth_response(
+        db: Session, tenant: Tenant, user: User, status_code: int = 200, include_token: bool = False
+    ) -> JSONResponse:
+        """Browser auth payload PLUS HttpOnly cookie.
+
+        The bearer token is NEVER returned to browsers (include_token
+        defaults to False). Machine clients use POST /api/v1/auth/token,
+        which explicitly opts into receiving a bearer token for API calls
+        — a distinct contract from the browser cookie session.
+        """
         token = _new_session(db, tenant.id, user.id)
         # Commit now: with BaseHTTPMiddleware the get_db dependency cleanup
         # (which commits) can run after the response reaches the client, and
         # the very next request must already see this session row.
         db.commit()
-        resp = JSONResponse(
-            {
-                "tenant": tenant_out(tenant),
-                "user": user_out(user),
-                "access_token": token,
-                "token_type": "bearer",
-            },
-            status_code=status_code,
-        )
+        payload: dict[str, Any] = {"tenant": tenant_out(tenant), "user": user_out(user)}
+        if include_token:
+            payload["access_token"] = token
+            payload["token_type"] = "bearer"
+        resp = JSONResponse(payload, status_code=status_code)
         return _set_session_cookies(resp, token)
+
+    def _password_login(db: Session, tenant_slug: str, email: str, password: str):
+        """Shared credential check for browser login and the token endpoint.
+
+        Returns ("ok", (tenant, user)) or ("mfa", ticket). Raises ApiError
+        for bad credentials / suspended tenants.
+        """
+        tenant = db.execute(select(Tenant).where(Tenant.slug == tenant_slug)).scalar_one_or_none()
+        user = None
+        if tenant is not None:
+            user = db.execute(
+                select(User).where(User.tenant_id == tenant.id, User.email == email)
+            ).scalar_one_or_none()
+        if user is None or not user.is_active or not verify_password(password, user.password_hash):
+            raise _err(401, "UNAUTHENTICATED", "invalid credentials")
+        assert tenant is not None and user is not None
+        if tenant.suspended_at is not None:
+            raise _err(403, "TENANT_SUSPENDED", "this tenant is suspended; contact your administrator")
+        totp_row = db.get(UserTotp, user.id)
+        if totp_row is not None and totp_row.enabled:
+            ticket = secrets.token_urlsafe(32)
+            db.add(
+                MfaTicket(
+                    token_hash=hash_secret(ticket),
+                    user_id=user.id,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
+                )
+            )
+            db.flush()
+            return ("mfa", ticket)
+        return ("ok", (tenant, user))
 
     def _new_session(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
         token = new_session_token()
@@ -523,30 +568,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/auth/login")
     def login(body: LoginIn, db: Session = Depends(get_db)):
-        tenant = db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug)).scalar_one_or_none()
-        user = None
-        if tenant is not None:
-            user = db.execute(
-                select(User).where(User.tenant_id == tenant.id, User.email == body.email)
-            ).scalar_one_or_none()
-        if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
-            raise _err(401, "UNAUTHENTICATED", "invalid credentials")
-        assert tenant is not None and user is not None
-        if tenant.suspended_at is not None:
-            raise _err(403, "TENANT_SUSPENDED", "this tenant is suspended; contact your administrator")
-        totp_row = db.get(UserTotp, user.id)
-        if totp_row is not None and totp_row.enabled:
-            ticket = secrets.token_urlsafe(32)
-            db.add(
-                MfaTicket(
-                    token_hash=hash_secret(ticket),
-                    user_id=user.id,
-                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
-                )
-            )
-            db.flush()
-            return {"mfa_required": True, "mfa_ticket": ticket}
+        """Browser login: sets the HttpOnly session cookie; the JSON body
+        intentionally contains NO bearer token."""
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        if kind == "mfa":
+            return {"mfa_required": True, "mfa_ticket": value}
+        tenant, user = value
         return _auth_response(db, tenant, user)
+
+    @app.post("/api/v1/auth/token")
+    def token_login(body: LoginIn, db: Session = Depends(get_db)):
+        """Machine-client login (SDK/CLI): returns a bearer access_token in
+        JSON for API calls. This is the ONLY password flow that returns a
+        token; browsers must use /auth/login (cookie). MFA-protected users
+        receive the same mfa_required ticket shape and must complete
+        /auth/mfa/verify (which returns a cookie-only browser response —
+        machine clients should then re-call /auth/token is NOT supported;
+        instead call /auth/mfa/verify with header to receive the token:
+        see `include_token` handling in mfa_verify via `X-Latch-Client: machine`).
+        """
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        if kind == "mfa":
+            return {"mfa_required": True, "mfa_ticket": value}
+        tenant, user = value
+        return _auth_response(db, tenant, user, include_token=True)
 
     @app.post("/api/v1/auth/logout", status_code=204)
     def logout(request: Request, p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -642,7 +687,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "enabled": False}
 
     @app.post("/api/v1/auth/mfa/verify")
-    def mfa_verify(body: MfaVerifyIn, db: Session = Depends(get_db)):
+    def mfa_verify(request: Request, body: MfaVerifyIn, db: Session = Depends(get_db)):
         """Second factor: exchange a login ticket + TOTP code for a session."""
         ticket_row = db.get(MfaTicket, hash_secret(body.ticket))
         if ticket_row is None or ticket_row.expires_at <= datetime.now(UTC):
@@ -662,7 +707,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        return _auth_response(db, tenant, user)
+        # Machine clients (X-Latch-Client: machine) receive the bearer token
+        # explicitly; browsers only ever get the HttpOnly cookie.
+        machine = request.headers.get("X-Latch-Client") == "machine"
+        return _auth_response(db, tenant, user, include_token=machine)
 
     # -- OIDC SSO -------------------------------------------------------------
     def _oidc_configured() -> bool:
@@ -775,24 +823,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if tenant is None or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "tenant not found or suspended")
 
-        # Stable identity mapping first: (issuer, subject) is authoritative.
+        # Identity resolution is (issuer, subject) ONLY. Email strings from
+        # an IdP are never used to attach an external identity to an
+        # existing account (account-takeover vector); a collision with an
+        # existing tenant email during provisioning is rejected below.
+        _ = email_verified  # retained for audit logging; not used for linking
         user = db.execute(
             select(User).where(User.oidc_issuer == issuer, User.oidc_subject == subject)
         ).scalar_one_or_none()
         if user is not None and user.tenant_id != tenant.id:
             raise _err(401, "UNAUTHENTICATED", "identity belongs to a different tenant")
-        if user is None and email and email_verified:
-            # Email association is only safe for verified addresses.
-            existing = db.execute(
-                select(User).where(User.tenant_id == tenant.id, User.email == email)
-            ).scalar_one_or_none()
-            if existing is not None:
-                if existing.oidc_subject not in (None, subject):
-                    raise _err(403, "FORBIDDEN", "identity already linked to a different subject")
-                existing.oidc_issuer = issuer
-                existing.oidc_subject = subject
-                user = existing
-                db.flush()
         if user is None:
             if not settings.oidc_auto_provision:
                 raise _err(403, "FORBIDDEN", "no local user for this identity; ask an admin to create one")
@@ -815,7 +855,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not user.is_active:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         token = _new_session(db, tenant.id, user.id)
-        db.flush()
+        db.commit()  # session must exist before the browser follows the redirect
         # Clean redirect: session rides in the HttpOnly cookie, never the URL.
         resp = RedirectResponse(f"{settings.frontend_url}/", status_code=302)
         return _set_session_cookies(resp, token)
@@ -1498,7 +1538,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if body.kind in ("webhook", "slack"):
             allow_private = settings.webhook_allow_private or settings.environment != "production"
-            reason = engine.url_block_reason(body.target, allow_private=allow_private)
+            reason = url_block_reason(body.target, allow_private=allow_private)
             if reason:
                 raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(

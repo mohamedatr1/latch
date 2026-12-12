@@ -22,6 +22,7 @@ def _login(client):
 def test_cookie_session_and_csrf(client, tenant_a):
     login = _login(client)
     assert login.status_code == 200, login.text
+    assert "access_token" not in login.json()  # browsers never receive bearer tokens
     set_cookies = login.headers.get_list("set-cookie")
     session_cookie = next((c for c in set_cookies if c.startswith("latch_session=")), "")
     csrf_cookie = next((c for c in set_cookies if c.startswith("latch_csrf=")), "")

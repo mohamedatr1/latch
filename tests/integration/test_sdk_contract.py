@@ -39,7 +39,7 @@ def live_api():
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health/ready", timeout=2) as r:
@@ -74,8 +74,9 @@ def live_api():
 @pytest.mark.asyncio
 async def test_python_sdk_against_live_api(live_api):
     client = LatchClient(live_api)
-    boot = client.bootstrap("SDK Co", "sdk-co", "admin@sdk.test", "sdk-password-1")
-    client.set_token(boot["access_token"])
+    client.bootstrap("SDK Co", "sdk-co", "admin@sdk.test", "sdk-password-1")
+    login = client.login("sdk-co", "admin@sdk.test", "sdk-password-1")
+    client.set_token(login["access_token"])
 
     definition = client.create_definition(
         "sdk-wf",

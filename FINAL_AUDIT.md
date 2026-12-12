@@ -69,3 +69,28 @@ No tests for: worker impersonation (forged worker_id completion), cross-tenant r
 - `pytest`: 75 passed, 1 skipped (pre-audit run, this machine, PostgreSQL 16.2)
 - Browser E2E: 8/8 steps · Failure injection: recovered · Backup restore: PASS
 - GitHub CI at `6ee7cf9`: success (backend + frontend)
+
+---
+
+# Addendum — Round 2 audit (identity/session/network closure)
+
+Baseline: `5f74a2a`. Findings are pre-fix; remediation proof lives in the test files named per finding.
+
+## Confirmed defects
+
+1. **CRITICAL — bearer session token in browser JSON.** `_auth_response()` (`src/latch/api.py:447`) returns `access_token` in every browser login/bootstrap/MFA response. Fix: browser responses carry only tenant/user + cookie; machine clients use a distinct `POST /api/v1/auth/token` contract. Tests: `test_browser_auth.py` (no access_token key), SDK contract test (token endpoint).
+2. **HIGH — production cookie config warns but continues.** `create_app()` logs `config.production_cookie_not_secure` and starts anyway. Fix: fail-closed `RuntimeError` at startup for insecure production cookie/CORS/OIDC-HTTPS config. Tests: startup-config tests in `test_browser_auth.py`.
+3. **HIGH — OIDC email linking.** Callback links an external identity to an existing account when the (verified) email matches. Round-2 requirement: identity resolution is `(issuer, subject)` only, with provisioning for new subjects. Tests: unverified/verified email takeover attempts, wrong iss/aud/nonce, tampered signature, reused state, key rotation (in `test_browser_auth.py` + `test_identity_platform.py`).
+4. **HIGH — DNS rebinding TOCTOU on webhooks.** `engine.url_block_reason()` validates resolution, then `httpx` re-resolves at connect time. Fix: connection-time pinned-IP connector (`latch/httpsec.py`) resolving once, validating every resolved IP, connecting to the validated IP with TLS SNI + hostname verification preserved, no redirect following, bounded responses, scheme/port policy. Tests: `test_httpsec.py` (rebind-counting resolver, metadata blocked, pinned TLS with local CA).
+5. **MEDIUM — webhook replay/identity.** Envelopes lacked a stable event `id` and timestamp. Fix: envelope carries `id` (outbox row id, stable across retries) + `timestamp`; signing supports secret rotation (first secret signs). Test: notification delivery asserts stable id across attempts.
+6. **MEDIUM — missing adversarial coverage.** Worker impersonation, claim rollback, effect-once-after-crash, expired-session rejection, concurrent-session logout isolation, and SDK-vs-live-server contract were untested. Added in `test_engine.py`, `test_browser_auth.py`, `test_sdk_contract.py`.
+
+## Accepted risks (unchanged, documented)
+
+- At-least-once delivery everywhere; receivers/handlers must deduplicate.
+- Rate limiter fails open on DB outage (logged) — availability tradeoff.
+- TLS terminates at the operator's proxy; `X-Forwarded-*` headers are never trusted by the app.
+
+## Round-2 baseline evidence
+
+- `pytest`: 90 passed, 1 skipped · Browser E2E 8/8 · CI green at `5f74a2a`

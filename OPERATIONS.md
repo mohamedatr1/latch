@@ -41,6 +41,16 @@ concurrency, per-tenant concurrency cap, session TTL, rate limit, payload
 cap, worker staleness window. The Settings page shows effective non-secret
 values.
 
+**Production fail-closed:** with `LATCH_ENVIRONMENT=production` the API
+refuses to start when the session cookie is not `Secure`, `SameSite` is not
+`lax`/`strict`, CORS contains a wildcard, or a configured OIDC issuer is not
+HTTPS. Browser sessions are HttpOnly cookies (`latch_session`) plus a
+readable CSRF cookie echoed as `X-CSRF-Token`; SDK/CLI clients authenticate
+with bearer tokens from `POST /api/v1/auth/token` or API keys — the two
+contracts are deliberately separate and browsers never receive bearer tokens
+in JSON responses. Local development keeps plain-HTTP cookies
+(`LATCH_COOKIE_SECURE=false`, the default outside production).
+
 ## Migrations
 
 `alembic upgrade head` from a clean database creates the full schema.

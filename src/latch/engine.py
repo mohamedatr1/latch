@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-import httpx
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -33,6 +32,7 @@ from latch.domain import (
     assert_transition,
     backoff_delay,
 )
+from latch.httpsec import safe_request
 from latch.models import (
     ActivityRun,
     ExecutionEvent,
@@ -1206,44 +1206,19 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
     return counts
 
 
-def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
-    """SSRF guard for outbound webhook/Slack targets.
-
-    Link-local/reserved/multicast destinations (cloud metadata endpoints)
-    are always blocked. Private/loopback destinations are blocked unless
-    ``allow_private`` is set (local development receivers).
-    """
-    import ipaddress
-    import socket
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    host = parsed.hostname
-    if not host:
-        return "missing host"
-    if host in {"metadata.google.internal", "metadata"}:
-        return "cloud metadata host"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        return f"cannot resolve host: {exc}"
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return f"{ip} is a blocked range (metadata/link-local/reserved)"
-        if not allow_private and (ip.is_private or ip.is_loopback):
-            return f"{ip} is private/loopback (set LATCH_WEBHOOK_ALLOW_PRIVATE=true to allow)"
-    return None
-
-
 def _sign_webhook(secret: str | None, body: bytes) -> str | None:
+    """Sign with the FIRST secret in a comma-separated rotation list.
+
+    Receivers should accept signatures from any secret in the list during
+    rotation (verify against each), then drop the old secret once receivers
+    confirm the new one works.
+    """
     if not secret:
         return None
-    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    current = secret.split(",")[0].strip()
+    if not current:
+        return None
+    return "sha256=" + hmac.new(current.encode(), body, hashlib.sha256).hexdigest()
 
 
 def _deliver_notifications(
@@ -1280,26 +1255,36 @@ def _deliver_notifications(
         if events and row.event_type not in events and "*" not in events:
             continue
         try:
-            if channel.kind in ("webhook", "slack"):
-                blocked = url_block_reason(channel.target, allow_private=webhook_allow_private)
-                if blocked:
-                    raise RuntimeError(f"target blocked by SSRF guard: {blocked}")
             if channel.kind == "webhook":
                 headers = {"Content-Type": "application/json", "X-Latch-Event": row.event_type}
                 sig = _sign_webhook(channel.secret, body)
                 if sig:
                     headers["X-Latch-Signature"] = sig
-                resp = httpx.post(channel.target, content=body, headers=headers, timeout=timeout_seconds)
-                if not (200 <= resp.status_code < 300):
-                    raise RuntimeError(f"webhook HTTP {resp.status_code}")
+                resp = safe_request(
+                    "POST",
+                    channel.target,
+                    body=body,
+                    headers=headers,
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if not (200 <= resp.status < 300):
+                    raise RuntimeError(f"webhook HTTP {resp.status}")
             elif channel.kind == "slack":
                 text = (
                     f"Latch {row.event_type} — {row.aggregate_type} {row.aggregate_id} "
                     f"(tenant {row.tenant_id})"
                 )
-                resp = httpx.post(channel.target, json={"text": text}, timeout=timeout_seconds)
-                if not (200 <= resp.status_code < 300):
-                    raise RuntimeError(f"slack HTTP {resp.status_code}")
+                resp = safe_request(
+                    "POST",
+                    channel.target,
+                    body=json.dumps({"text": text}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if not (200 <= resp.status < 300):
+                    raise RuntimeError(f"slack HTTP {resp.status}")
             elif channel.kind == "email":
                 if not smtp_host:
                     logger.warning("notification channel %s: SMTP not configured, skipped", channel.id)
@@ -1389,21 +1374,22 @@ def publish_outbox(
             webhook_allow_private=webhook_allow_private,
         )
 
-    client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
     try:
         for row in rows:
             row.attempts = int(row.attempts or 0) + 1
             envelope = {
+                "id": str(row.id),  # stable event identity across retries (dedupe key)
                 "event": row.event_type,
                 "aggregate_type": row.aggregate_type,
                 "aggregate_id": row.aggregate_id,
                 "tenant_id": str(row.tenant_id),
                 "payload": row.payload,
                 "created_at": row.created_at.isoformat() if row.created_at else None,
+                "timestamp": now.isoformat(),
             }
             body = json.dumps(envelope, sort_keys=True, default=str).encode()
 
-            if client is None:
+            if not webhook_url:
                 row.status = "PUBLISHED"
                 row.published_at = now
                 row.last_error = None
@@ -1419,24 +1405,25 @@ def publish_outbox(
             if signature:
                 headers["X-Latch-Signature"] = signature
             assert webhook_url is not None
-            blocked_reason = url_block_reason(webhook_url, allow_private=webhook_allow_private)
-            if blocked_reason:
-                row.last_error = f"webhook target blocked by SSRF guard: {blocked_reason}"
-                if row.attempts >= webhook_max_attempts:
-                    row.status = "FAILED"
-                else:
-                    row.next_attempt_at = now + timedelta(seconds=30)
-                continue
             try:
-                resp = client.post(webhook_url, content=body, headers=headers)
-                if 200 <= resp.status_code < 300:
+                # Connection-time pinned-IP delivery (anti DNS-rebinding);
+                # safe_request raises ValueError for blocked destinations.
+                resp = safe_request(
+                    "POST",
+                    webhook_url,
+                    body=body,
+                    headers=headers,
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if 200 <= resp.status < 300:
                     row.status = "PUBLISHED"
                     row.published_at = now
                     row.last_error = None
                     delivered += 1
                     _notify(row, envelope, body)
                     continue
-                last_error = f"webhook returned HTTP {resp.status_code}"
+                last_error = f"webhook returned HTTP {resp.status}"
             except Exception as exc:  # network error: retryable until attempts exhausted
                 last_error = f"{type(exc).__name__}: {exc}"
             row.last_error = last_error
@@ -1455,8 +1442,7 @@ def publish_outbox(
                 )
                 row.next_attempt_at = now + timedelta(seconds=delay)
     finally:
-        if client is not None:
-            client.close()
+        pass
     session.flush()
     return delivered
 

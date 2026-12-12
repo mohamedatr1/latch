@@ -83,8 +83,13 @@ export class LatchClient {
     this.token = token;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = { ...extraHeaders };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     // Retry transient failures (network errors, 5xx) with backoff; never 4xx.
@@ -142,12 +147,37 @@ export class LatchClient {
   bootstrap(b: { tenant_name: string; tenant_slug: string; admin_email: string; password: string }) {
     return this.request<Record<string, unknown>>("POST", "/api/v1/auth/bootstrap", b);
   }
-  login(tenantSlug: string, email: string, password: string) {
-    return this.request<Record<string, unknown>>("POST", "/api/v1/auth/login", {
+  async login(tenantSlug: string, email: string, password: string) {
+    // Machine-client flow: POST /auth/token returns a bearer token.
+    // Browsers use /auth/login and receive a cookie instead (separate contract).
+    const resp = await this.request<Record<string, unknown>>("POST", "/api/v1/auth/token", {
       tenant_slug: tenantSlug,
       email,
       password,
     });
+    if (resp["mfa_required"]) {
+      throw new LatchError(401, "MFA_REQUIRED", "MFA verification required", {
+        mfa_ticket: resp["mfa_ticket"] as string,
+      });
+    }
+    return resp;
+  }
+  mfaSetup() {
+    return this.request<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/auth/mfa/setup");
+  }
+  mfaConfirm(code: string) {
+    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/confirm", { code });
+  }
+  mfaVerify(ticket: string, code: string) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      "/api/v1/auth/mfa/verify",
+      { ticket, code },
+      { "X-Latch-Client": "machine" },
+    );
+  }
+  mfaDisable(password: string) {
+    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password });
   }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");

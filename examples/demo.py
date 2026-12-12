@@ -26,15 +26,15 @@ def main() -> int:
         print("health:", health)
         try:
             boot = client.bootstrap("Demo Corp", "demo-corp", "admin@demo.test", "demo-password-1")
-            token = boot["access_token"]
             print("bootstrapped tenant:", boot["tenant"]["slug"])
+            # Bootstrap is a browser-style flow (cookie); machine clients
+            # obtain a bearer token explicitly via the token endpoint.
         except LatchError as exc:
             if exc.code != "BOOTSTRAP_CLOSED":
                 raise
-            login = client.login("demo-corp", "admin@demo.test", "demo-password-1")
-            token = login["access_token"]
             print("logged in to existing tenant")
-        client.set_token(token)
+        login = client.login("demo-corp", "admin@demo.test", "demo-password-1")
+        client.set_token(login["access_token"])
 
         definition = client.create_definition(
             "greet-and-shout",

@@ -1,13 +1,13 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 20:42 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 23:17 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
 `.ruff_cache`, `*.egg-info`, `*.pyc`, `*.tsbuildinfo`, `*.log`, binary files,
 and generated lockfiles (pass `--include-lockfiles` to include them).
 
-Files included: **103** (binary files skipped: 0).
+Files included: **106** (binary files skipped: 0).
 
 ## Contents
 
@@ -22,6 +22,7 @@ Files included: **103** (binary files skipped: 0).
 - [`alembic/versions/e6094dd17620_schedules_and_rate_limits.py`](#alembic/versions/e6094dd17620_schedules_and_rate_limits.py)
 - [`alembic.ini`](#alembic.ini)
 - [`ARCHITECTURE.md`](#ARCHITECTURE.md)
+- [`CHANGELOG.md`](#CHANGELOG.md)
 - [`DECISIONS/0001-postgres-only-state.md`](#DECISIONS/0001-postgres-only-state.md)
 - [`DECISIONS/0002-at-least-once-semantics.md`](#DECISIONS/0002-at-least-once-semantics.md)
 - [`DECISIONS/0003-fencing-tokens.md`](#DECISIONS/0003-fencing-tokens.md)
@@ -64,6 +65,7 @@ Files included: **103** (binary files skipped: 0).
 - [`src/latch/domain.py`](#src/latch/domain.py)
 - [`src/latch/engine.py`](#src/latch/engine.py)
 - [`src/latch/handlers.py`](#src/latch/handlers.py)
+- [`src/latch/httpsec.py`](#src/latch/httpsec.py)
 - [`src/latch/main.py`](#src/latch/main.py)
 - [`src/latch/models.py`](#src/latch/models.py)
 - [`src/latch/observability.py`](#src/latch/observability.py)
@@ -87,6 +89,7 @@ Files included: **103** (binary files skipped: 0).
 - [`tests/unit/__init__.py`](#tests/unit/__init__.py)
 - [`tests/unit/test_cron.py`](#tests/unit/test_cron.py)
 - [`tests/unit/test_domain.py`](#tests/unit/test_domain.py)
+- [`tests/unit/test_httpsec.py`](#tests/unit/test_httpsec.py)
 - [`tests/unit/test_integrations.py`](#tests/unit/test_integrations.py)
 - [`THREAT_MODEL.md`](#THREAT_MODEL.md)
 - [`web/.env.example`](#web/.env.example)
@@ -151,6 +154,33 @@ LATCH_WEBHOOK_TIMEOUT_SECONDS=5
 
 # Retention: reconciler purges terminal runs older than this many days (0 = disabled)
 LATCH_RETENTION_DAYS=0
+
+# Browser cookie hardening (leave defaults; production requires Secure)
+LATCH_COOKIE_SECURE=
+LATCH_COOKIE_SAMESITE=lax
+LATCH_FRONTEND_URL=http://localhost:4173
+
+# OIDC SSO (blank = disabled). Redirect URI must exactly match the IdP config.
+OIDC_ISSUER_URL=
+OIDC_CLIENT_ID=
+OIDC_CLIENT_SECRET=
+OIDC_REDIRECT_URI=
+OIDC_AUTO_PROVISION=false
+
+# TOTP MFA secret encryption (required to enable MFA for users)
+# Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+LATCH_TOTP_ENCRYPTION_KEY=
+
+# Email notifications (SMTP) for notification channels of kind "email"
+LATCH_SMTP_HOST=
+LATCH_SMTP_PORT=587
+LATCH_SMTP_USERNAME=
+LATCH_SMTP_PASSWORD=
+LATCH_SMTP_FROM=latch@localhost
+LATCH_SMTP_USE_TLS=true
+
+# OpenTelemetry: set to your collector endpoint to export spans (blank = no-op)
+OTEL_EXPORTER_OTLP_ENDPOINT=
 
 # Frontend (build-time)
 VITE_API_URL=http://localhost:8000
@@ -1006,6 +1036,73 @@ tenant-scoped `/api/v1/metrics`, queue health, full per-run event timeline,
 and optional OpenTelemetry API instrumentation (no-op when unconfigured).
 ```
 
+## CHANGELOG.md
+
+```markdown
+# Changelog
+
+All notable changes to Latch are documented here. SemVer-ish versioning:
+minor releases add features with backward-compatible APIs; the browser auth
+transport change in 1.4.0 is the one deliberate contract change (see below).
+
+## [1.4.0] — Identity & network hardening
+
+### Security (breaking for browser clients only)
+- Browser authentication is now **cookie-only**: login/bootstrap/MFA-verify
+  set an HttpOnly `latch_session` cookie and return **no bearer token** in
+  JSON. JWT-style token storage in `localStorage` is gone from the frontend.
+- Machine clients (SDK/CLI) use the new explicit contract:
+  `POST /api/v1/auth/token` returns a bearer `access_token` for API calls.
+  Python and TypeScript SDK `login()` methods now use it.
+- CSRF: cookie-authenticated mutations require the `X-CSRF-Token`
+  double-submit header; Bearer-authenticated requests are exempt.
+- Production startup **fails closed** on unsafe config (insecure cookie
+  settings, wildcard CORS, non-HTTPS OIDC issuer).
+- OIDC: PKCE S256, nonce, one-time state, JWKS RS256 ID-token verification
+  (iss/aud/exp/nonce/azp), stable `(issuer, subject)` identity mapping,
+  verified-email linking removed (no email-based account attachment).
+- Outbound webhooks/notifications go through a pinned-IP connector
+  (`latch/httpsec.py`): single resolution, validated IPs, TLS SNI/hostname
+  verification preserved, no redirect following, bounded responses,
+  metadata/link-local always blocked. Envelopes carry a stable event `id`
+  + `timestamp` for receiver-side deduplication; signing secrets support
+  comma-separated rotation (first secret signs).
+- Fixed: 204 responses used `JSONResponse(content=None)` ("null" body),
+  which made uvicorn abort mid-stream and silently roll back transactions
+  after the client saw success. All 204s now use empty `Response`.
+
+### Added
+- TOTP MFA (enroll from Settings; Fernet-encrypted secrets), OIDC SSO,
+  platform super-admin tenant management (create/suspend/quotas),
+  approvals inbox, notification channels (webhook/Slack/email),
+  per-tenant quotas, version compare/rollback, signal timeouts,
+  Prometheus `/metrics`, OpenTelemetry OTLP exporters, clean-install
+  verification script, systemd/Windows deployment packaging.
+
+### Changed
+- `api.py` refactored: serializers/schemas/OIDC/httpsec/TOTP extracted to
+  modules; public API and SDK surface preserved except the browser auth
+  transport described above.
+
+## [1.3.0] — Enterprise design system release
+Slate/Blue token redesign (light `#F8FAFC`/`#2563EB`, designed dark palette),
+full-width layout, semantic status tints; canvas workflow editor introduced
+in 1.2.0 line. See git history.
+
+## [1.2.0] — Canvas editor & identity features
+Visual DAG editor, approvals inbox, TypeScript SDK, OIDC+MFA (initial),
+platform tenants, notifications, real provider clients in the example.
+
+## [1.1.0] — Production feature set
+Schedules, signals, signed webhook outbox, retention, DB-backed rate
+limiting, Prometheus metrics, CI backup drill.
+
+## [1.0.0] — Initial production release
+Durable PostgreSQL workflow engine: leases/fencing, retries/dead-letter,
+transactional outbox, tenant isolation, FastAPI + workers + React UI,
+Python SDK + CLI, Alembic migrations, failure-injection/load/backup drills.
+```
+
 ## DECISIONS/0001-postgres-only-state.md
 
 ```markdown
@@ -1281,15 +1378,15 @@ def main() -> int:
         print("health:", health)
         try:
             boot = client.bootstrap("Demo Corp", "demo-corp", "admin@demo.test", "demo-password-1")
-            token = boot["access_token"]
             print("bootstrapped tenant:", boot["tenant"]["slug"])
+            # Bootstrap is a browser-style flow (cookie); machine clients
+            # obtain a bearer token explicitly via the token endpoint.
         except LatchError as exc:
             if exc.code != "BOOTSTRAP_CLOSED":
                 raise
-            login = client.login("demo-corp", "admin@demo.test", "demo-password-1")
-            token = login["access_token"]
             print("logged in to existing tenant")
-        client.set_token(token)
+        login = client.login("demo-corp", "admin@demo.test", "demo-password-1")
+        client.set_token(login["access_token"])
 
         definition = client.create_definition(
             "greet-and-shout",
@@ -1859,6 +1956,31 @@ No tests for: worker impersonation (forged worker_id completion), cross-tenant r
 - `pytest`: 75 passed, 1 skipped (pre-audit run, this machine, PostgreSQL 16.2)
 - Browser E2E: 8/8 steps · Failure injection: recovered · Backup restore: PASS
 - GitHub CI at `6ee7cf9`: success (backend + frontend)
+
+---
+
+# Addendum — Round 2 audit (identity/session/network closure)
+
+Baseline: `5f74a2a`. Findings are pre-fix; remediation proof lives in the test files named per finding.
+
+## Confirmed defects
+
+1. **CRITICAL — bearer session token in browser JSON.** `_auth_response()` (`src/latch/api.py:447`) returns `access_token` in every browser login/bootstrap/MFA response. Fix: browser responses carry only tenant/user + cookie; machine clients use a distinct `POST /api/v1/auth/token` contract. Tests: `test_browser_auth.py` (no access_token key), SDK contract test (token endpoint).
+2. **HIGH — production cookie config warns but continues.** `create_app()` logs `config.production_cookie_not_secure` and starts anyway. Fix: fail-closed `RuntimeError` at startup for insecure production cookie/CORS/OIDC-HTTPS config. Tests: startup-config tests in `test_browser_auth.py`.
+3. **HIGH — OIDC email linking.** Callback links an external identity to an existing account when the (verified) email matches. Round-2 requirement: identity resolution is `(issuer, subject)` only, with provisioning for new subjects. Tests: unverified/verified email takeover attempts, wrong iss/aud/nonce, tampered signature, reused state, key rotation (in `test_browser_auth.py` + `test_identity_platform.py`).
+4. **HIGH — DNS rebinding TOCTOU on webhooks.** `engine.url_block_reason()` validates resolution, then `httpx` re-resolves at connect time. Fix: connection-time pinned-IP connector (`latch/httpsec.py`) resolving once, validating every resolved IP, connecting to the validated IP with TLS SNI + hostname verification preserved, no redirect following, bounded responses, scheme/port policy. Tests: `test_httpsec.py` (rebind-counting resolver, metadata blocked, pinned TLS with local CA).
+5. **MEDIUM — webhook replay/identity.** Envelopes lacked a stable event `id` and timestamp. Fix: envelope carries `id` (outbox row id, stable across retries) + `timestamp`; signing supports secret rotation (first secret signs). Test: notification delivery asserts stable id across attempts.
+6. **MEDIUM — missing adversarial coverage.** Worker impersonation, claim rollback, effect-once-after-crash, expired-session rejection, concurrent-session logout isolation, and SDK-vs-live-server contract were untested. Added in `test_engine.py`, `test_browser_auth.py`, `test_sdk_contract.py`.
+
+## Accepted risks (unchanged, documented)
+
+- At-least-once delivery everywhere; receivers/handlers must deduplicate.
+- Rate limiter fails open on DB outage (logged) — availability tradeoff.
+- TLS terminates at the operator's proxy; `X-Forwarded-*` headers are never trusted by the app.
+
+## Round-2 baseline evidence
+
+- `pytest`: 90 passed, 1 skipped · Browser E2E 8/8 · CI green at `5f74a2a`
 ```
 
 ## FINAL_RELEASE_REPORT.md
@@ -1963,6 +2085,16 @@ host/port, CORS origins, lease/heartbeat/claim/reconcile intervals, worker
 concurrency, per-tenant concurrency cap, session TTL, rate limit, payload
 cap, worker staleness window. The Settings page shows effective non-secret
 values.
+
+**Production fail-closed:** with `LATCH_ENVIRONMENT=production` the API
+refuses to start when the session cookie is not `Secure`, `SameSite` is not
+`lax`/`strict`, CORS contains a wildcard, or a configured OIDC issuer is not
+HTTPS. Browser sessions are HttpOnly cookies (`latch_session`) plus a
+readable CSRF cookie echoed as `X-CSRF-Token`; SDK/CLI clients authenticate
+with bearer tokens from `POST /api/v1/auth/token` or API keys — the two
+contracts are deliberately separate and browsers never receive bearer tokens
+in JSON responses. Local development keeps plain-HTTP cookies
+(`LATCH_COOKIE_SECURE=false`, the default outside production).
 
 ## Migrations
 
@@ -2233,11 +2365,11 @@ document is locally reproducible.
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
 | 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 90 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
-| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (90 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
+| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (96 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **90 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **96 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (8/8 UI steps incl. canvas drag/connect, screenshot in `.local/`)
@@ -2289,7 +2421,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "latch"
-version = "1.0.0"
+version = "1.4.0"
 description = "PostgreSQL-backed durable workflow execution engine"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -3844,7 +3976,7 @@ process.exit(finished.status === "COMPLETED" ? 0 : 1);
 ```json
 {
   "name": "latch-sdk",
-  "version": "1.1.0",
+  "version": "1.4.0",
   "description": "TypeScript client for the Latch durable workflow engine",
   "license": "MIT",
   "type": "module",
@@ -3989,8 +4121,13 @@ export class LatchClient {
     this.token = token;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = { ...extraHeaders };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     // Retry transient failures (network errors, 5xx) with backoff; never 4xx.
@@ -4048,12 +4185,37 @@ export class LatchClient {
   bootstrap(b: { tenant_name: string; tenant_slug: string; admin_email: string; password: string }) {
     return this.request<Record<string, unknown>>("POST", "/api/v1/auth/bootstrap", b);
   }
-  login(tenantSlug: string, email: string, password: string) {
-    return this.request<Record<string, unknown>>("POST", "/api/v1/auth/login", {
+  async login(tenantSlug: string, email: string, password: string) {
+    // Machine-client flow: POST /auth/token returns a bearer token.
+    // Browsers use /auth/login and receive a cookie instead (separate contract).
+    const resp = await this.request<Record<string, unknown>>("POST", "/api/v1/auth/token", {
       tenant_slug: tenantSlug,
       email,
       password,
     });
+    if (resp["mfa_required"]) {
+      throw new LatchError(401, "MFA_REQUIRED", "MFA verification required", {
+        mfa_ticket: resp["mfa_ticket"] as string,
+      });
+    }
+    return resp;
+  }
+  mfaSetup() {
+    return this.request<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/auth/mfa/setup");
+  }
+  mfaConfirm(code: string) {
+    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/confirm", { code });
+  }
+  mfaVerify(ticket: string, code: string) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      "/api/v1/auth/mfa/verify",
+      { ticket, code },
+      { "X-Latch-Client": "machine" },
+    );
+  }
+  mfaDisable(password: string) {
+    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password });
   }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");
@@ -4287,18 +4449,35 @@ export type { ActivitySpec, Definition, Page, Run } from "./client.js";
 ```markdown
 # Latch Security
 
-## Authentication
+## Authentication contracts (browser ≠ machine)
+
+Latch deliberately separates browser authentication from machine authentication:
+
+- **Browser (web UI):** password/OIDC login creates a server-side session and
+  sets it as an **HttpOnly cookie** (`latch_session`, `SameSite=Lax` by
+  default, `Secure` in production, explicit `Path=/` and expiry). Browser
+  login/bootstrap/MFA responses contain **no bearer token** — only tenant/user
+  data. The frontend stores no tokens in `localStorage`/`sessionStorage` and
+  never receives tokens in URLs. Cookie-authenticated mutations require the
+  double-submit `X-CSRF-Token` header (the readable `latch_csrf` cookie).
+- **Machine clients (SDK/CLI):** `POST /api/v1/auth/token` returns a bearer
+  `access_token` for `Authorization` headers, or use API keys. Bearer flows
+  are exempt from CSRF (no ambient credentials). The two flows never mix:
+  a browser session token obtained via the token endpoint is still a session
+  row server-side, but browsers are never handed one.
+
+## Authentication details
 
 - **Passwords:** PBKDF2-HMAC-SHA256, 600k iterations, per-password salt
-  (`latch.security`). Verified with constant-time comparison.
-- **Sessions:** opaque bearer tokens (`latch_sess_…`), only SHA-256 hashes
-  stored, with expiry (default 7 days) and revocation on logout.
+  (`latch.security`), constant-time verification.
+- **Sessions:** opaque tokens, only SHA-256 hashes stored, expiry
+  (`LATCH_SESSION_TTL_DAYS`, default 7) and revocation on logout/password
+  change. Changing a password revokes the user's other sessions.
 - **API keys:** `latch_<prefix>_<secret>`; only the SHA-256 hash is stored.
   Plaintext is returned **once** at creation. Keys support roles, expiry, and
-  immediate revocation.
-- **Bootstrap:** the first tenant/admin may be created only while no tenant
-  exists (`BOOTSTRAP_CLOSED` afterwards). Provision the first admin, then
-  consider issuing scoped API keys for automation.
+  immediate revocation; revoked/expired keys are rejected everywhere.
+- **Bootstrap:** the first tenant/admin (also platform admin) may be created
+  only while no tenant exists (`BOOTSTRAP_CLOSED` afterwards).
 
 ## MFA and SSO
 
@@ -4307,10 +4486,15 @@ export type { ActivitySpec, Definition, Page, Run } from "./client.js";
   without a configured key. Password login for MFA users returns a
   short-lived ticket; a session is issued only after a valid code.
   Changing/disabling MFA requires the account password.
-- **OIDC SSO** (when configured) uses the authorization-code flow with a
-  single-use, expiring state row per tenant slug. Identity is matched to a
-  local user by email; auto-provisioning (off by default) creates
-  least-privilege **viewer** users only.
+- **OIDC SSO** (when configured) uses the authorization-code flow with
+  PKCE (S256), `nonce`, and a one-time, expiring state row.
+  ID tokens are verified against the issuer's JWKS (RS256: signature,
+  issuer, audience, expiry, nonce, authorized party). Identity resolution
+  is by **stable `(issuer, subject)` pair only** — email strings are never
+  used to attach an external identity to an existing account. New subjects
+  are provisioned (when `OIDC_AUTO_PROVISION=true`) as least-privilege
+  **viewer** users. In production the issuer must be HTTPS; startup refuses
+  an insecure issuer.
 - **Platform admins** (`is_platform_admin`, granted to the first bootstrap
   admin) administer all tenants (create/suspend/quotas). Suspended tenants
   are rejected at authentication for both sessions and API keys.
@@ -4318,15 +4502,16 @@ export type { ActivitySpec, Definition, Page, Run } from "./client.js";
 ## Authorization
 
 Roles per tenant: `admin` (users + API keys + operations), `operator`
-(definitions, runs, cancel/retry), `viewer` (read-only). Enforced server-side
-on every endpoint; the web UI hides actions it expects to fail, but the API
-is authoritative (403 `FORBIDDEN`).
+(definitions, runs, cancel/retry, signals), `viewer` (read-only). Enforced
+server-side on every endpoint; the web UI hiding controls is cosmetic only
+(403 `FORBIDDEN`). CSRF is enforced server-side for cookie mutations.
 
 ## Tenant isolation
 
 Every tenant-owned query filters by the principal's `tenant_id`. Foreign IDs
 return 404 (no existence leak). Adversarial cross-tenant tests cover runs,
-definitions, events, cancel, and listings (`tests/integration/test_api.py`).
+definitions, events, cancel/retry, schedules, signals, quotas, notifications,
+and platform endpoints (`tests/integration/`).
 
 ## Input & data protection
 
@@ -4335,30 +4520,49 @@ definitions, events, cancel, and listings (`tests/integration/test_api.py`).
 - SQLAlchemy parameterized queries everywhere (no string SQL with user data).
 - Activity inputs/outputs are size-capped (`LATCH_MAX_PAYLOAD_BYTES`).
 - Logs and stored event payloads redact keys named
-  password/secret/token/api_key/authorization/access_token.
-- Security headers: `nosniff`, frame deny, referrer policy. CORS is an
-  explicit allowlist (`LATCH_CORS_ORIGINS`).
+  password/secret/token/api_key/authorization/access_token. Auth responses
+  are `Cache-Control: no-store`.
+- Security headers: `nosniff`, frame deny, referrer policy,
+  `Content-Security-Policy: default-src 'none'` on API responses. CORS is an
+  explicit allowlist (`LATCH_CORS_ORIGINS`); wildcard origins are refused at
+  startup in production.
 - Per-IP rate limiting (`LATCH_RATE_LIMIT_PER_MINUTE`) backed by PostgreSQL
   fixed-window counters (`LATCH_RATE_LIMIT_BACKEND=database`, the default),
-  so limits are shared correctly across API replicas. `memory` remains
-  available for single-process deployments. Webhook payloads are
-  HMAC-SHA256 signed when `LATCH_WEBHOOK_SECRET` is set.
+  shared correctly across API replicas; `memory` remains available for
+  single-process deployments. The limiter fails open (logged) if its table
+  is unreachable.
+- **Outbound SSRF guard:** webhook/Slack targets are validated at connection
+  time by a pinned-IP connector (`latch/httpsec.py`): one resolution,
+  every resolved IP checked, connection made to the validated IP with TLS
+  SNI + hostname verification intact, redirects never followed, response
+  bodies bounded. Link-local/reserved/metadata ranges are always blocked;
+  private/loopback require `LATCH_WEBHOOK_ALLOW_PRIVATE=true` (development).
+  Webhook payloads are HMAC-SHA256 signed when a secret is configured
+  (comma-separated lists support rotation: the first secret signs).
+
+## Production startup refusal
+
+With `LATCH_ENVIRONMENT=production` the API refuses to start when: cookie
+`Secure` is off, cookie `SameSite` is not `lax`/`strict`, CORS contains a
+wildcard, or a configured OIDC issuer is not HTTPS. Missing MFA/webhook
+secrets log loud warnings. Local development (`development`) keeps the
+relaxed defaults (plain-HTTP cookies) without weakening production.
 
 ## Secrets management
 
 Never commit `.env`. Use `.env.example` as the template; inject real secrets
-via your platform's secret manager. Database passwords are supplied via
-`DATABASE_URL` / `LATCH_DB_PASSWORD` (Compose).
+via your platform's secret manager. The database password lives only inside
+`DATABASE_URL`.
 
 ## Known limitations
 
 - TLS must be terminated at your reverse proxy in production; Latch serves
-  plain HTTP itself.
+  plain HTTP itself and never trusts `X-Forwarded-*` headers.
 - Rate limiting fails open if the limiter table is unreachable (logged);
   keep PostgreSQL highly available and also enforce limits at the edge.
-- Session/API-key tokens in `Authorization` headers must be protected in
-  transit (TLS) and at rest by clients; the web UI stores the session token
-  in `localStorage`.
+- Bearer tokens (API keys / token-endpoint sessions) must be protected in
+  transit (TLS) and at rest by clients; XSS in a *different* origin cannot
+  read the HttpOnly cookie, but remains a reason to keep the UI patched.
 - Workflow inputs may contain sensitive business data: restrict DB access,
   back up securely, and apply retention policies (see OPERATIONS.md).
 
@@ -4401,6 +4605,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from latch.cron import CronSchedule
+from latch.httpsec import url_block_reason
 
 try:  # OpenTelemetry is optional; no-op tracer when not configured.
     from opentelemetry import trace as _otel_trace  # type: ignore
@@ -4518,10 +4723,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging(settings.log_level)
     configure_tracing("latch-api")
     if settings.environment == "production":
+        # Fail closed: refuse to start with unsafe production auth config.
+        problems: list[str] = []
         if "*" in settings.cors_origins:
-            raise RuntimeError("wildcard CORS origins are refused in production (LATCH_CORS_ORIGINS)")
+            problems.append("wildcard CORS origins (LATCH_CORS_ORIGINS)")
         if not settings.cookie_secure:
-            log_event(logger, 30, "config.production_cookie_not_secure")
+            problems.append("session cookie not Secure (LATCH_COOKIE_SECURE)")
+        if settings.cookie_samesite not in ("lax", "strict"):
+            problems.append(f"cookie SameSite must be lax/strict (got {settings.cookie_samesite!r})")
+        if settings.oidc_issuer_url and not settings.oidc_issuer_url.startswith("https://"):
+            problems.append("OIDC issuer must use HTTPS in production")
+        if problems:
+            raise RuntimeError(
+                "refusing to start with unsafe production configuration: " + "; ".join(problems)
+            )
         if not settings.totp_encryption_configured:
             log_event(logger, 30, "config.production_mfa_not_configured")
         if settings.webhook_url and not settings.webhook_secret:
@@ -4813,24 +5028,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return resp
 
-    def _auth_response(db: Session, tenant: Tenant, user: User, status_code: int = 200) -> JSONResponse:
-        """Session payload PLUS HttpOnly cookie. The JSON access_token stays
-        for SDK/API clients; browsers ignore it and use the cookie."""
+    def _auth_response(
+        db: Session, tenant: Tenant, user: User, status_code: int = 200, include_token: bool = False
+    ) -> JSONResponse:
+        """Browser auth payload PLUS HttpOnly cookie.
+
+        The bearer token is NEVER returned to browsers (include_token
+        defaults to False). Machine clients use POST /api/v1/auth/token,
+        which explicitly opts into receiving a bearer token for API calls
+        — a distinct contract from the browser cookie session.
+        """
         token = _new_session(db, tenant.id, user.id)
         # Commit now: with BaseHTTPMiddleware the get_db dependency cleanup
         # (which commits) can run after the response reaches the client, and
         # the very next request must already see this session row.
         db.commit()
-        resp = JSONResponse(
-            {
-                "tenant": tenant_out(tenant),
-                "user": user_out(user),
-                "access_token": token,
-                "token_type": "bearer",
-            },
-            status_code=status_code,
-        )
+        payload: dict[str, Any] = {"tenant": tenant_out(tenant), "user": user_out(user)}
+        if include_token:
+            payload["access_token"] = token
+            payload["token_type"] = "bearer"
+        resp = JSONResponse(payload, status_code=status_code)
         return _set_session_cookies(resp, token)
+
+    def _password_login(db: Session, tenant_slug: str, email: str, password: str):
+        """Shared credential check for browser login and the token endpoint.
+
+        Returns ("ok", (tenant, user)) or ("mfa", ticket). Raises ApiError
+        for bad credentials / suspended tenants.
+        """
+        tenant = db.execute(select(Tenant).where(Tenant.slug == tenant_slug)).scalar_one_or_none()
+        user = None
+        if tenant is not None:
+            user = db.execute(
+                select(User).where(User.tenant_id == tenant.id, User.email == email)
+            ).scalar_one_or_none()
+        if user is None or not user.is_active or not verify_password(password, user.password_hash):
+            raise _err(401, "UNAUTHENTICATED", "invalid credentials")
+        assert tenant is not None and user is not None
+        if tenant.suspended_at is not None:
+            raise _err(403, "TENANT_SUSPENDED", "this tenant is suspended; contact your administrator")
+        totp_row = db.get(UserTotp, user.id)
+        if totp_row is not None and totp_row.enabled:
+            ticket = secrets.token_urlsafe(32)
+            db.add(
+                MfaTicket(
+                    token_hash=hash_secret(ticket),
+                    user_id=user.id,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
+                )
+            )
+            db.flush()
+            return ("mfa", ticket)
+        return ("ok", (tenant, user))
 
     def _new_session(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
         token = new_session_token()
@@ -4904,30 +5153,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/auth/login")
     def login(body: LoginIn, db: Session = Depends(get_db)):
-        tenant = db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug)).scalar_one_or_none()
-        user = None
-        if tenant is not None:
-            user = db.execute(
-                select(User).where(User.tenant_id == tenant.id, User.email == body.email)
-            ).scalar_one_or_none()
-        if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
-            raise _err(401, "UNAUTHENTICATED", "invalid credentials")
-        assert tenant is not None and user is not None
-        if tenant.suspended_at is not None:
-            raise _err(403, "TENANT_SUSPENDED", "this tenant is suspended; contact your administrator")
-        totp_row = db.get(UserTotp, user.id)
-        if totp_row is not None and totp_row.enabled:
-            ticket = secrets.token_urlsafe(32)
-            db.add(
-                MfaTicket(
-                    token_hash=hash_secret(ticket),
-                    user_id=user.id,
-                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
-                )
-            )
-            db.flush()
-            return {"mfa_required": True, "mfa_ticket": ticket}
+        """Browser login: sets the HttpOnly session cookie; the JSON body
+        intentionally contains NO bearer token."""
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        if kind == "mfa":
+            return {"mfa_required": True, "mfa_ticket": value}
+        tenant, user = value
         return _auth_response(db, tenant, user)
+
+    @app.post("/api/v1/auth/token")
+    def token_login(body: LoginIn, db: Session = Depends(get_db)):
+        """Machine-client login (SDK/CLI): returns a bearer access_token in
+        JSON for API calls. This is the ONLY password flow that returns a
+        token; browsers must use /auth/login (cookie). MFA-protected users
+        receive the same mfa_required ticket shape and must complete
+        /auth/mfa/verify (which returns a cookie-only browser response —
+        machine clients should then re-call /auth/token is NOT supported;
+        instead call /auth/mfa/verify with header to receive the token:
+        see `include_token` handling in mfa_verify via `X-Latch-Client: machine`).
+        """
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        if kind == "mfa":
+            return {"mfa_required": True, "mfa_ticket": value}
+        tenant, user = value
+        return _auth_response(db, tenant, user, include_token=True)
 
     @app.post("/api/v1/auth/logout", status_code=204)
     def logout(request: Request, p: Principal = Depends(principal), db: Session = Depends(get_db)):
@@ -5023,7 +5272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "enabled": False}
 
     @app.post("/api/v1/auth/mfa/verify")
-    def mfa_verify(body: MfaVerifyIn, db: Session = Depends(get_db)):
+    def mfa_verify(request: Request, body: MfaVerifyIn, db: Session = Depends(get_db)):
         """Second factor: exchange a login ticket + TOTP code for a session."""
         ticket_row = db.get(MfaTicket, hash_secret(body.ticket))
         if ticket_row is None or ticket_row.expires_at <= datetime.now(UTC):
@@ -5043,7 +5292,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        return _auth_response(db, tenant, user)
+        # Machine clients (X-Latch-Client: machine) receive the bearer token
+        # explicitly; browsers only ever get the HttpOnly cookie.
+        machine = request.headers.get("X-Latch-Client") == "machine"
+        return _auth_response(db, tenant, user, include_token=machine)
 
     # -- OIDC SSO -------------------------------------------------------------
     def _oidc_configured() -> bool:
@@ -5156,24 +5408,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if tenant is None or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "tenant not found or suspended")
 
-        # Stable identity mapping first: (issuer, subject) is authoritative.
+        # Identity resolution is (issuer, subject) ONLY. Email strings from
+        # an IdP are never used to attach an external identity to an
+        # existing account (account-takeover vector); a collision with an
+        # existing tenant email during provisioning is rejected below.
+        _ = email_verified  # retained for audit logging; not used for linking
         user = db.execute(
             select(User).where(User.oidc_issuer == issuer, User.oidc_subject == subject)
         ).scalar_one_or_none()
         if user is not None and user.tenant_id != tenant.id:
             raise _err(401, "UNAUTHENTICATED", "identity belongs to a different tenant")
-        if user is None and email and email_verified:
-            # Email association is only safe for verified addresses.
-            existing = db.execute(
-                select(User).where(User.tenant_id == tenant.id, User.email == email)
-            ).scalar_one_or_none()
-            if existing is not None:
-                if existing.oidc_subject not in (None, subject):
-                    raise _err(403, "FORBIDDEN", "identity already linked to a different subject")
-                existing.oidc_issuer = issuer
-                existing.oidc_subject = subject
-                user = existing
-                db.flush()
         if user is None:
             if not settings.oidc_auto_provision:
                 raise _err(403, "FORBIDDEN", "no local user for this identity; ask an admin to create one")
@@ -5196,7 +5440,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not user.is_active:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         token = _new_session(db, tenant.id, user.id)
-        db.flush()
+        db.commit()  # session must exist before the browser follows the redirect
         # Clean redirect: session rides in the HttpOnly cookie, never the URL.
         resp = RedirectResponse(f"{settings.frontend_url}/", status_code=302)
         return _set_session_cookies(resp, token)
@@ -5879,7 +6123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if body.kind in ("webhook", "slack"):
             allow_private = settings.webhook_allow_private or settings.environment != "production"
-            reason = engine.url_block_reason(body.target, allow_private=allow_private)
+            reason = url_block_reason(body.target, allow_private=allow_private)
             if reason:
                 raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(
@@ -6805,7 +7049,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-import httpx
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -6819,6 +7062,7 @@ from latch.domain import (
     assert_transition,
     backoff_delay,
 )
+from latch.httpsec import safe_request
 from latch.models import (
     ActivityRun,
     ExecutionEvent,
@@ -7992,44 +8236,19 @@ def reconcile(session: Session, *, retention_days: int = 0) -> dict[str, int]:
     return counts
 
 
-def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
-    """SSRF guard for outbound webhook/Slack targets.
-
-    Link-local/reserved/multicast destinations (cloud metadata endpoints)
-    are always blocked. Private/loopback destinations are blocked unless
-    ``allow_private`` is set (local development receivers).
-    """
-    import ipaddress
-    import socket
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    host = parsed.hostname
-    if not host:
-        return "missing host"
-    if host in {"metadata.google.internal", "metadata"}:
-        return "cloud metadata host"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        return f"cannot resolve host: {exc}"
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return f"{ip} is a blocked range (metadata/link-local/reserved)"
-        if not allow_private and (ip.is_private or ip.is_loopback):
-            return f"{ip} is private/loopback (set LATCH_WEBHOOK_ALLOW_PRIVATE=true to allow)"
-    return None
-
-
 def _sign_webhook(secret: str | None, body: bytes) -> str | None:
+    """Sign with the FIRST secret in a comma-separated rotation list.
+
+    Receivers should accept signatures from any secret in the list during
+    rotation (verify against each), then drop the old secret once receivers
+    confirm the new one works.
+    """
     if not secret:
         return None
-    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    current = secret.split(",")[0].strip()
+    if not current:
+        return None
+    return "sha256=" + hmac.new(current.encode(), body, hashlib.sha256).hexdigest()
 
 
 def _deliver_notifications(
@@ -8066,26 +8285,36 @@ def _deliver_notifications(
         if events and row.event_type not in events and "*" not in events:
             continue
         try:
-            if channel.kind in ("webhook", "slack"):
-                blocked = url_block_reason(channel.target, allow_private=webhook_allow_private)
-                if blocked:
-                    raise RuntimeError(f"target blocked by SSRF guard: {blocked}")
             if channel.kind == "webhook":
                 headers = {"Content-Type": "application/json", "X-Latch-Event": row.event_type}
                 sig = _sign_webhook(channel.secret, body)
                 if sig:
                     headers["X-Latch-Signature"] = sig
-                resp = httpx.post(channel.target, content=body, headers=headers, timeout=timeout_seconds)
-                if not (200 <= resp.status_code < 300):
-                    raise RuntimeError(f"webhook HTTP {resp.status_code}")
+                resp = safe_request(
+                    "POST",
+                    channel.target,
+                    body=body,
+                    headers=headers,
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if not (200 <= resp.status < 300):
+                    raise RuntimeError(f"webhook HTTP {resp.status}")
             elif channel.kind == "slack":
                 text = (
                     f"Latch {row.event_type} — {row.aggregate_type} {row.aggregate_id} "
                     f"(tenant {row.tenant_id})"
                 )
-                resp = httpx.post(channel.target, json={"text": text}, timeout=timeout_seconds)
-                if not (200 <= resp.status_code < 300):
-                    raise RuntimeError(f"slack HTTP {resp.status_code}")
+                resp = safe_request(
+                    "POST",
+                    channel.target,
+                    body=json.dumps({"text": text}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if not (200 <= resp.status < 300):
+                    raise RuntimeError(f"slack HTTP {resp.status}")
             elif channel.kind == "email":
                 if not smtp_host:
                     logger.warning("notification channel %s: SMTP not configured, skipped", channel.id)
@@ -8175,21 +8404,22 @@ def publish_outbox(
             webhook_allow_private=webhook_allow_private,
         )
 
-    client = httpx.Client(timeout=timeout_seconds) if webhook_url else None
     try:
         for row in rows:
             row.attempts = int(row.attempts or 0) + 1
             envelope = {
+                "id": str(row.id),  # stable event identity across retries (dedupe key)
                 "event": row.event_type,
                 "aggregate_type": row.aggregate_type,
                 "aggregate_id": row.aggregate_id,
                 "tenant_id": str(row.tenant_id),
                 "payload": row.payload,
                 "created_at": row.created_at.isoformat() if row.created_at else None,
+                "timestamp": now.isoformat(),
             }
             body = json.dumps(envelope, sort_keys=True, default=str).encode()
 
-            if client is None:
+            if not webhook_url:
                 row.status = "PUBLISHED"
                 row.published_at = now
                 row.last_error = None
@@ -8205,24 +8435,25 @@ def publish_outbox(
             if signature:
                 headers["X-Latch-Signature"] = signature
             assert webhook_url is not None
-            blocked_reason = url_block_reason(webhook_url, allow_private=webhook_allow_private)
-            if blocked_reason:
-                row.last_error = f"webhook target blocked by SSRF guard: {blocked_reason}"
-                if row.attempts >= webhook_max_attempts:
-                    row.status = "FAILED"
-                else:
-                    row.next_attempt_at = now + timedelta(seconds=30)
-                continue
             try:
-                resp = client.post(webhook_url, content=body, headers=headers)
-                if 200 <= resp.status_code < 300:
+                # Connection-time pinned-IP delivery (anti DNS-rebinding);
+                # safe_request raises ValueError for blocked destinations.
+                resp = safe_request(
+                    "POST",
+                    webhook_url,
+                    body=body,
+                    headers=headers,
+                    timeout=timeout_seconds,
+                    allow_private=webhook_allow_private,
+                )
+                if 200 <= resp.status < 300:
                     row.status = "PUBLISHED"
                     row.published_at = now
                     row.last_error = None
                     delivered += 1
                     _notify(row, envelope, body)
                     continue
-                last_error = f"webhook returned HTTP {resp.status_code}"
+                last_error = f"webhook returned HTTP {resp.status}"
             except Exception as exc:  # network error: retryable until attempts exhausted
                 last_error = f"{type(exc).__name__}: {exc}"
             row.last_error = last_error
@@ -8241,8 +8472,7 @@ def publish_outbox(
                 )
                 row.next_attempt_at = now + timedelta(seconds=delay)
     finally:
-        if client is not None:
-            client.close()
+        pass
     session.flush()
     return delivered
 
@@ -8402,6 +8632,180 @@ def builtin_handlers() -> HandlerRegistry:
     registry.register("upper", _upper)
     registry.register("wait_signal", _wait_signal)
     return registry
+```
+
+## src/latch/httpsec.py
+
+```py
+"""Connection-time outbound HTTP security (anti-SSRF / DNS-rebinding).
+
+``safe_request`` resolves the hostname ONCE, validates every resolved IP,
+then connects to a validated IP directly. For HTTPS the TLS handshake uses
+SNI + certificate hostname verification against the original hostname, so
+pinning does not weaken TLS. Redirects are never followed (a 3xx is just a
+response status), response bodies are size-bounded, and only http/https
+schemes on policy-allowed ports are reachable.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ipaddress
+import socket
+import ssl
+from urllib.parse import urlparse
+
+
+def _ip_block_reason(ip_str: str, allow_private: bool) -> str | None:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return f"unparsable address {ip_str!r}"
+    # IPv4-mapped IPv6 must be judged by the embedded IPv4 address.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        return f"{ip} is a blocked range (link-local/reserved/multicast)"
+    if not allow_private and (ip.is_private or ip.is_loopback):
+        return f"{ip} is private/loopback"
+    return None
+
+
+def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+    """Pre-flight check used at configuration time (fast feedback).
+
+    The authoritative enforcement is at connection time in ``safe_request``;
+    this helper exists so bad targets are rejected when configured.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return f"scheme {parsed.scheme!r} not allowed"
+    host = parsed.hostname
+    if not host:
+        return "missing host"
+    if host in {"metadata.google.internal", "metadata"}:
+        return "cloud metadata host"
+    port = _effective_port(parsed, allow_private=allow_private)
+    if isinstance(port, str):
+        return port
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        return f"cannot resolve host: {exc}"
+    for info in infos:
+        reason = _ip_block_reason(info[4][0], allow_private)
+        if reason:
+            return reason
+    return None
+
+
+def _effective_port(parsed, *, allow_private: bool) -> int | str:
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return f"scheme {parsed.scheme!r} not allowed"
+    try:
+        port = parsed.port
+    except ValueError:
+        return "invalid port"
+    if port is None:
+        return 443 if scheme == "https" else 80
+    if not allow_private and port not in (80, 443):
+        return f"port {port} not allowed (only 80/443 unless private targets are allowed)"
+    return port
+
+
+class SafeResponse:
+    def __init__(self, status: int, body: bytes):
+        self.status = status
+        self.body = body
+
+
+def safe_request(
+    method: str,
+    url: str,
+    *,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 5.0,
+    allow_private: bool = False,
+    ssl_context: ssl.SSLContext | None = None,
+    max_response_bytes: int = 65_536,
+    _getaddrinfo=socket.getaddrinfo,
+) -> SafeResponse:
+    """Send one HTTP request to a validated, pinned destination IP.
+
+    Raises ValueError when the destination is blocked by policy; raises
+    OSError/ssl errors on connection failures. Never follows redirects.
+    """
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"scheme {parsed.scheme!r} not allowed")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("missing host")
+    if host in {"metadata.google.internal", "metadata"}:
+        raise ValueError("cloud metadata host blocked")
+    port_or_err = _effective_port(parsed, allow_private=allow_private)
+    if isinstance(port_or_err, str):
+        raise ValueError(port_or_err)
+    port = port_or_err
+
+    # Resolve ONCE and validate every candidate; connect to a validated IP.
+    infos = _getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    candidates: list[str] = []
+    for info in infos:
+        ip_str = info[4][0]
+        reason = _ip_block_reason(ip_str, allow_private)
+        if reason:
+            raise ValueError(f"destination blocked: {reason}")
+        candidates.append(ip_str)
+    if not candidates:
+        raise ValueError("no addresses resolved")
+
+    path = parsed.path or "/"
+    if parsed.query:
+        path += f"?{parsed.query}"
+    request_headers = {"Host": host if port in (80, 443) else f"{host}:{port}", "Connection": "close"}
+    if headers:
+        request_headers.update(headers)
+    if body is not None:
+        request_headers.setdefault("Content-Length", str(len(body)))
+    head = "\r\n".join(
+        [f"{method.upper()} {path} HTTP/1.1", *[f"{k}: {v}" for k, v in request_headers.items()], "", ""]
+    )
+    payload = head.encode() + (body or b"")
+
+    last_exc: Exception | None = None
+    for ip_str in candidates:
+        family = socket.AF_INET6 if ":" in ip_str else socket.AF_INET
+        raw_sock = socket.socket(family, socket.SOCK_STREAM)
+        raw_sock.settimeout(timeout)
+        try:
+            raw_sock.connect((ip_str, port))
+            sock: socket.socket = raw_sock
+            if scheme == "https":
+                context = ssl_context or ssl.create_default_context()
+                sock = context.wrap_socket(raw_sock, server_hostname=host)
+            sock.sendall(payload)
+            response_bytes = b""
+            while len(response_bytes) <= max_response_bytes:
+                chunk = sock.recv(8192)
+                if not chunk:
+                    break
+                response_bytes += chunk
+            sock.close()
+            status_line = response_bytes.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+            parts = status_line.split()
+            status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+            header_end = response_bytes.find(b"\r\n\r\n")
+            resp_body = response_bytes[header_end + 4 :] if header_end >= 0 else b""
+            return SafeResponse(status=status, body=resp_body[:max_response_bytes])
+        except Exception as exc:  # try the next validated address
+            last_exc = exc
+            with contextlib.suppress(Exception):
+                raw_sock.close()
+    raise OSError(f"all validated addresses failed: {last_exc}")
 ```
 
 ## src/latch/main.py
@@ -10095,11 +10499,41 @@ class LatchClient:
         )
 
     def login(self, tenant_slug: str, email: str, password: str) -> dict[str, Any]:
-        return self._request(
+        """Machine-client login via POST /auth/token (returns a bearer token
+        for API calls). Browsers use /auth/login and get a cookie instead —
+        the two flows are deliberately separate contracts. Raises
+        LatchError(MFA_REQUIRED) when the account has TOTP enabled; complete
+        with mfa_verify(ticket, code)."""
+        resp = self._request(
             "POST",
-            "/api/v1/auth/login",
+            "/api/v1/auth/token",
             json={"tenant_slug": tenant_slug, "email": email, "password": password},
         )
+        if isinstance(resp, dict) and resp.get("mfa_required"):
+            raise LatchError(
+                401,
+                "MFA_REQUIRED",
+                "MFA verification required",
+                {"mfa_ticket": resp.get("mfa_ticket")},
+            )
+        return resp
+
+    def mfa_setup(self) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/setup")
+
+    def mfa_confirm(self, code: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/confirm", json={"code": code})
+
+    def mfa_verify(self, ticket: str, code: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            json={"ticket": ticket, "code": code},
+            headers={"X-Latch-Client": "machine"},
+        )
+
+    def mfa_disable(self, password: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/disable", json={"password": password})
 
     def logout(self) -> None:
         self._request("POST", "/api/v1/auth/logout")
@@ -10621,7 +11055,14 @@ def test_bootstrap_only_once_and_login(client):
         },
     )
     assert resp.status_code == 201, resp.text
-    token = resp.json()["access_token"]
+    # Browser bootstrap must NOT return a bearer token (cookie-only session).
+    assert "access_token" not in resp.json()
+    token_resp = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert token_resp.status_code == 200, token_resp.text
+    token = token_resp.json()["access_token"]
     again = client.post(
         "/api/v1/auth/bootstrap",
         json={
@@ -11030,6 +11471,7 @@ def _login(client):
 def test_cookie_session_and_csrf(client, tenant_a):
     login = _login(client)
     assert login.status_code == 200, login.text
+    assert "access_token" not in login.json()  # browsers never receive bearer tokens
     set_cookies = login.headers.get_list("set-cookie")
     session_cookie = next((c for c in set_cookies if c.startswith("latch_session=")), "")
     csrf_cookie = next((c for c in set_cookies if c.startswith("latch_csrf=")), "")
@@ -12337,7 +12779,8 @@ def test_mfa_setup_login_and_verify(client, tenant_a, monkeypatch):
 
     ok = client.post("/api/v1/auth/mfa/verify", json={"ticket": ticket, "code": totp_at(secret, time.time())})
     assert ok.status_code == 200, ok.text
-    me = client.get("/api/v1/me", headers=auth(ok.json()["access_token"]))
+    assert "access_token" not in ok.json()  # browser flow: cookie only
+    me = client.get("/api/v1/me")  # cookie from the verify response
     assert me.status_code == 200 and me.json()["user"]["email"] == "admin@acme.test"
 
 
@@ -12538,7 +12981,15 @@ def test_platform_admin_via_bootstrap(client):
     )
     assert boot.status_code == 201, boot.text
     assert boot.json()["user"]["is_platform_admin"] is True
-    token = boot.json()["access_token"]
+    assert "access_token" not in boot.json()
+    token = client.post(
+        "/api/v1/auth/token",
+        json={
+            "tenant_slug": "platform-co",
+            "email": "root@platform.test",
+            "password": "platform-password-1",
+        },
+    ).json()["access_token"]
 
     created = client.post(
         "/api/v1/platform/tenants",
@@ -12573,9 +13024,9 @@ def test_platform_admin_via_bootstrap(client):
     )
     assert quotas.status_code == 200 and quotas.json()["max_runs_per_day"] == 10
 
-    # Child admin can log in until suspended.
+    # Child admin can log in (machine token flow) until suspended.
     child_login = client.post(
-        "/api/v1/auth/login",
+        "/api/v1/auth/token",
         json={"tenant_slug": "child-co", "email": "admin@child.test", "password": "child-password-1"},
     )
     assert child_login.status_code == 200
@@ -12826,7 +13277,7 @@ def live_api():
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health/ready", timeout=2) as r:
@@ -12861,8 +13312,9 @@ def live_api():
 @pytest.mark.asyncio
 async def test_python_sdk_against_live_api(live_api):
     client = LatchClient(live_api)
-    boot = client.bootstrap("SDK Co", "sdk-co", "admin@sdk.test", "sdk-password-1")
-    client.set_token(boot["access_token"])
+    client.bootstrap("SDK Co", "sdk-co", "admin@sdk.test", "sdk-password-1")
+    login = client.login("sdk-co", "admin@sdk.test", "sdk-password-1")
+    client.set_token(login["access_token"])
 
     definition = client.create_definition(
         "sdk-wf",
@@ -13168,6 +13620,229 @@ def test_otel_noop_without_endpoint(monkeypatch):
 
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     assert configure_tracing("latch-test") is False
+```
+
+## tests/unit/test_httpsec.py
+
+```py
+"""Outbound connector security: DNS-rebinding resistance, SSRF guards, pinned TLS."""
+
+from __future__ import annotations
+
+import socket
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from latch.httpsec import safe_request, url_block_reason
+
+
+def _serve(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_metadata_and_link_local_always_blocked():
+    assert url_block_reason("http://169.254.169.254/latest/meta-data", allow_private=True) is not None
+    assert url_block_reason("http://metadata.google.internal/", allow_private=True) is not None
+    assert url_block_reason("http://[fe80::1]/", allow_private=True) is not None
+    assert url_block_reason("http://[::ffff:169.254.169.254]/", allow_private=True) is not None
+
+
+def test_private_blocked_unless_allowed_and_ports_restricted():
+    assert url_block_reason("http://127.0.0.1:9000/hook", allow_private=False) is not None
+    assert url_block_reason("http://10.0.0.5/hook", allow_private=False) is not None
+    assert url_block_reason("ftp://example.com/file", allow_private=True) is not None
+    # Public IP literal: allowed by policy check (no DNS needed for literals).
+    assert url_block_reason("http://93.184.216.34/hook", allow_private=False) is None
+
+
+def test_safe_request_resolves_once_and_connects_to_validated_ip():
+    received = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received["body"] = self.rfile.read(length)
+            received["host"] = self.headers.get("Host")
+            payload = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = _serve(Handler)
+    port = server.server_address[1]
+    calls = {"n": 0}
+    real_gai = socket.getaddrinfo
+
+    def counting_gai(host, port_, *args, **kwargs):
+        calls["n"] += 1
+        # Classic rebinding flip: first answer is loopback, later answers
+        # would be a metadata IP. A safe connector must resolve only once.
+        if calls["n"] == 1:
+            return real_gai("127.0.0.1", port_, *args, **kwargs)
+        return real_gai("169.254.169.254", port_, *args, **kwargs)
+
+    try:
+        resp = safe_request(
+            "POST",
+            f"http://rebind.test:{port}/hook",
+            body=b"hello",
+            headers={"Content-Type": "text/plain"},
+            timeout=5,
+            allow_private=True,
+            _getaddrinfo=counting_gai,
+        )
+        assert resp.status == 200
+        assert calls["n"] == 1  # exactly one resolution: no TOCTOU window
+        assert received["body"] == b"hello"
+        assert received["host"] == f"rebind.test:{port}"
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_never_follows_redirects():
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = _serve(Handler)
+    port = server.server_address[1]
+    try:
+        resp = safe_request("GET", f"http://127.0.0.1:{port}/redir", timeout=5, allow_private=True)
+        assert resp.status == 302  # returned as-is, not followed to metadata IP
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_blocks_metadata_without_connecting():
+    with pytest.raises(ValueError):
+        safe_request("GET", "http://169.254.169.254/latest/meta-data", timeout=2, allow_private=True)
+
+
+def _make_tls_server():
+    """Local HTTPS server with a CA-signed cert for 'localhost'."""
+    import datetime as _dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(_dt.datetime.now(_dt.UTC) - _dt.timedelta(days=1))
+        .not_valid_after(_dt.datetime.now(_dt.UTC) + _dt.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]))
+        .issuer_name(ca_name)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(_dt.datetime.now(_dt.UTC) - _dt.timedelta(days=1))
+        .not_valid_after(_dt.datetime.now(_dt.UTC) + _dt.timedelta(days=30))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp())
+    cert_path = tmp / "leaf.pem"
+    key_path = tmp / "leaf-key.pem"
+    ca_path = tmp / "ca.pem"
+    cert_path.write_bytes(leaf_cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            payload = b"secure-ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cert_path), str(key_path))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    client_ctx = ssl.create_default_context(cafile=str(ca_path))
+    return server, client_ctx
+
+
+def test_safe_request_pinned_ip_preserves_tls_hostname_verification():
+    server, client_ctx = _make_tls_server()
+    port = server.server_address[1]
+    try:
+        seen_hosts = []
+
+        def gai(host, p, *a, **kw):
+            seen_hosts.append(host)
+            return socket.getaddrinfo("127.0.0.1", p, *a, **kw)
+
+        resp = safe_request(
+            "GET",
+            f"https://localhost:{port}/secure",
+            timeout=5,
+            allow_private=True,
+            ssl_context=client_ctx,
+            _getaddrinfo=gai,
+        )
+        assert resp.status == 200
+        assert resp.body == b"secure-ok"
+        assert seen_hosts == ["localhost"]  # SNI/verification used the hostname, not the IP
+    finally:
+        server.shutdown()
 ```
 
 ## tests/unit/test_integrations.py

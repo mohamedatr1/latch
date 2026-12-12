@@ -32,7 +32,14 @@ def test_bootstrap_only_once_and_login(client):
         },
     )
     assert resp.status_code == 201, resp.text
-    token = resp.json()["access_token"]
+    # Browser bootstrap must NOT return a bearer token (cookie-only session).
+    assert "access_token" not in resp.json()
+    token_resp = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert token_resp.status_code == 200, token_resp.text
+    token = token_resp.json()["access_token"]
     again = client.post(
         "/api/v1/auth/bootstrap",
         json={

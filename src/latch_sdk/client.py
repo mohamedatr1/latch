@@ -125,11 +125,41 @@ class LatchClient:
         )
 
     def login(self, tenant_slug: str, email: str, password: str) -> dict[str, Any]:
-        return self._request(
+        """Machine-client login via POST /auth/token (returns a bearer token
+        for API calls). Browsers use /auth/login and get a cookie instead —
+        the two flows are deliberately separate contracts. Raises
+        LatchError(MFA_REQUIRED) when the account has TOTP enabled; complete
+        with mfa_verify(ticket, code)."""
+        resp = self._request(
             "POST",
-            "/api/v1/auth/login",
+            "/api/v1/auth/token",
             json={"tenant_slug": tenant_slug, "email": email, "password": password},
         )
+        if isinstance(resp, dict) and resp.get("mfa_required"):
+            raise LatchError(
+                401,
+                "MFA_REQUIRED",
+                "MFA verification required",
+                {"mfa_ticket": resp.get("mfa_ticket")},
+            )
+        return resp
+
+    def mfa_setup(self) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/setup")
+
+    def mfa_confirm(self, code: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/confirm", json={"code": code})
+
+    def mfa_verify(self, ticket: str, code: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            json={"ticket": ticket, "code": code},
+            headers={"X-Latch-Client": "machine"},
+        )
+
+    def mfa_disable(self, password: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/auth/mfa/disable", json={"password": password})
 
     def logout(self) -> None:
         self._request("POST", "/api/v1/auth/logout")

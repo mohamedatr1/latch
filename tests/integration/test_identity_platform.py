@@ -54,7 +54,8 @@ def test_mfa_setup_login_and_verify(client, tenant_a, monkeypatch):
 
     ok = client.post("/api/v1/auth/mfa/verify", json={"ticket": ticket, "code": totp_at(secret, time.time())})
     assert ok.status_code == 200, ok.text
-    me = client.get("/api/v1/me", headers=auth(ok.json()["access_token"]))
+    assert "access_token" not in ok.json()  # browser flow: cookie only
+    me = client.get("/api/v1/me")  # cookie from the verify response
     assert me.status_code == 200 and me.json()["user"]["email"] == "admin@acme.test"
 
 
@@ -255,7 +256,15 @@ def test_platform_admin_via_bootstrap(client):
     )
     assert boot.status_code == 201, boot.text
     assert boot.json()["user"]["is_platform_admin"] is True
-    token = boot.json()["access_token"]
+    assert "access_token" not in boot.json()
+    token = client.post(
+        "/api/v1/auth/token",
+        json={
+            "tenant_slug": "platform-co",
+            "email": "root@platform.test",
+            "password": "platform-password-1",
+        },
+    ).json()["access_token"]
 
     created = client.post(
         "/api/v1/platform/tenants",
@@ -290,9 +299,9 @@ def test_platform_admin_via_bootstrap(client):
     )
     assert quotas.status_code == 200 and quotas.json()["max_runs_per_day"] == 10
 
-    # Child admin can log in until suspended.
+    # Child admin can log in (machine token flow) until suspended.
     child_login = client.post(
-        "/api/v1/auth/login",
+        "/api/v1/auth/token",
         json={"tenant_slug": "child-co", "email": "admin@child.test", "password": "child-password-1"},
     )
     assert child_login.status_code == 200
