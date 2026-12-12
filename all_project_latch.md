@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 23:29 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 23:34 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -13945,8 +13945,9 @@ compromised worker host; malicious insider with DB read access.
 2. API → PostgreSQL (SQLAlchemy parameterized; DB credentials secret).
 3. Worker → PostgreSQL (workers are trusted code; handlers are deployed by
    the operating team — definitions can never inject code).
-4. Browser → API (Bearer token; XSS in the UI family would expose the token
-   in localStorage — mitigate by keeping the UI dependency-light and patched).
+4. Browser → API (HttpOnly session cookie + CSRF double-submit header;
+   bearer tokens exist only for machine clients and are never stored in
+   browser storage or returned to browser login responses).
 
 ## Threats and mitigations
 
@@ -13956,7 +13957,9 @@ compromised worker host; malicious insider with DB read access.
 | Session hijack persistence after password change | Change-password revokes all other sessions of the user |
 | Schedule abuse (runaway cron spawning runs) | Cron expressions strictly validated; schedules are tenant-scoped, operator-only to create; firing is idempotent per slot and bounded by definition timeouts/attempt caps |
 | Unauthorized signal injection | Signal endpoint requires operator role + tenant ownership of the run; only parked `WAITING_SIGNAL` activities can receive signals |
-| Webhook forgery / SSRF | Webhook URL comes from deployment env (never tenant input), so tenants cannot aim it at internal services; deliveries are HMAC-SHA256 signed when a secret is set; receivers must verify + deduplicate (at-least-once) |
+| Webhook forgery / SSRF / DNS rebinding | Global webhook URL is deployment env; tenant notification targets are admin-only. All outbound deliveries use a pinned-IP connector: one resolution, every IP validated (metadata/link-local always blocked; private only with explicit opt-in), TLS SNI + hostname verification preserved, no redirect following, bounded responses. Deliveries are HMAC-SHA256 signed when a secret is set (rotation: first secret signs); envelopes carry a stable event `id` + `timestamp` so receivers can deduplicate (at-least-once) |
+| CSRF on cookie-authenticated mutations | Double-submit `X-CSRF-Token` bound to the session (403 without it), `SameSite=Lax` by default, Bearer/machine flows exempt by design (no ambient credentials) |
+| OIDC account takeover via email matching | Identity resolution by `(issuer, subject)` only — email strings never link accounts; ID tokens verified against JWKS (iss/aud/exp/nonce/azp), PKCE S256 + one-time state |
 | Destructive retention purge | Admin-only, tenant-scoped, terminal runs only, explicit day bound (1..3650); worker-side purge only when `LATCH_RETENTION_DAYS` is deliberately set |
 | Token theft (plaintext at rest) | Only hashes stored; API keys shown once; revocation |
 | Cross-tenant access (IDOR) | Tenant-scoped queries everywhere; 404 for foreign IDs; adversarial tests |
