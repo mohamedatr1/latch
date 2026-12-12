@@ -52,7 +52,7 @@ export default function OverviewPage() {
           </span>
         </div>
         <div className="stat-card" role="listitem">
-          <span className="stat-icon violet"><IconPlay size={24} /></span>
+          <span className="stat-icon"><IconPlay size={24} /></span>
           <span>
             <span className="stat-label">Activities running</span>
             <div className="stat-value">{queue.running.toLocaleString()}</div>
