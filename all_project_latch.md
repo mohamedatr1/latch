@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 23:17 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-12 23:29 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -4228,15 +4228,6 @@ export class LatchClient {
       current_password: currentPassword,
       new_password: newPassword,
     });
-  }
-  mfaSetup() {
-    return this.request<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/auth/mfa/setup");
-  }
-  mfaConfirm(code: string) {
-    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/confirm", { code });
-  }
-  mfaVerify(ticket: string, code: string) {
-    return this.request<Record<string, unknown>>("POST", "/api/v1/auth/mfa/verify", { ticket, code });
   }
   oidcConfigured(): Promise<{ enabled: boolean }> {
     return this.request("GET", "/api/v1/auth/oidc/configured");

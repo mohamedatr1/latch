@@ -191,15 +191,6 @@ export class LatchClient {
       new_password: newPassword,
     });
   }
-  mfaSetup() {
-    return this.request<{ secret: string; otpauth_uri: string }>("POST", "/api/v1/auth/mfa/setup");
-  }
-  mfaConfirm(code: string) {
-    return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/confirm", { code });
-  }
-  mfaVerify(ticket: string, code: string) {
-    return this.request<Record<string, unknown>>("POST", "/api/v1/auth/mfa/verify", { ticket, code });
-  }
   oidcConfigured(): Promise<{ enabled: boolean }> {
     return this.request("GET", "/api/v1/auth/oidc/configured");
   }
