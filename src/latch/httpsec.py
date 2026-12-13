@@ -91,13 +91,24 @@ def safe_request(
     allow_private: bool = False,
     ssl_context: ssl.SSLContext | None = None,
     max_response_bytes: int = 65_536,
+    max_header_bytes: int = 65_536,
+    deadline_seconds: float = 30.0,
     _getaddrinfo=socket.getaddrinfo,
 ) -> SafeResponse:
     """Send one HTTP request to a validated, pinned destination IP.
 
+    A single monotonic deadline covers DNS, connect, TLS, write, and read;
+    ``timeout`` bounds each individual blocking operation within it.
+    Redirects are never followed. Response bodies are truncated at
+    ``max_response_bytes`` and header blocks larger than
+    ``max_header_bytes`` are rejected.
+
     Raises ValueError when the destination is blocked by policy; raises
-    OSError/ssl errors on connection failures. Never follows redirects.
+    OSError/ssl errors on connection failures.
     """
+    import time as _time
+
+    deadline = _time.monotonic() + deadline_seconds
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
@@ -137,25 +148,43 @@ def safe_request(
     )
     payload = head.encode() + (body or b"")
 
+    def _remaining() -> float:
+        left = deadline - _time.monotonic()
+        if left <= 0:
+            raise TimeoutError("outbound request deadline exceeded")
+        return min(timeout, left)
+
     last_exc: Exception | None = None
     for ip_str in candidates:
         family = socket.AF_INET6 if ":" in ip_str else socket.AF_INET
         raw_sock = socket.socket(family, socket.SOCK_STREAM)
-        raw_sock.settimeout(timeout)
+        raw_sock.settimeout(_remaining())
         try:
             raw_sock.connect((ip_str, port))
             sock: socket.socket = raw_sock
             if scheme == "https":
                 context = ssl_context or ssl.create_default_context()
+                raw_sock.settimeout(_remaining())
                 sock = context.wrap_socket(raw_sock, server_hostname=host)
+            sock.settimeout(_remaining())
             sock.sendall(payload)
             response_bytes = b""
-            while len(response_bytes) <= max_response_bytes:
+            header_end = -1
+            while len(response_bytes) <= max_response_bytes + max_header_bytes:
+                if _time.monotonic() >= deadline:
+                    raise TimeoutError("outbound request deadline exceeded during body read")
+                sock.settimeout(_remaining())
                 chunk = sock.recv(8192)
                 if not chunk:
                     break
                 response_bytes += chunk
+                if header_end < 0:
+                    header_end = response_bytes.find(b"\r\n\r\n")
+                    if header_end > max_header_bytes:
+                        raise ValueError("response headers exceed size bound")
             sock.close()
+            if header_end < 0 and b"\r\n\r\n" not in response_bytes:
+                raise ValueError("response headers exceed size bound or missing")
             status_line = response_bytes.split(b"\r\n", 1)[0].decode("latin-1", "replace")
             parts = status_line.split()
             status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0

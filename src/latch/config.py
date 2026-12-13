@@ -101,6 +101,7 @@ class Settings:
     smtp_use_tls: bool = field(
         default_factory=lambda: os.environ.get("LATCH_SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
     )
+    metrics_token: str | None = field(default_factory=lambda: os.environ.get("LATCH_METRICS_TOKEN") or None)
 
     def as_public_dict(self) -> dict:
         return {

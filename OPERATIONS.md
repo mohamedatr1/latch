@@ -116,12 +116,24 @@ verification. Test restores regularly; an untested backup is not a backup.
 Set `LATCH_WEBHOOK_URL` (and optionally `LATCH_WEBHOOK_SECRET`) and every
 outbox event is POSTed as JSON with `X-Latch-Event`,
 `X-Latch-Delivery-Attempt`, and an HMAC `X-Latch-Signature: sha256=…` header
-when a secret is configured. Non-2xx responses retry with exponential
-backoff up to `LATCH_WEBHOOK_MAX_ATTEMPTS`, then the row is marked `FAILED`
-(inspect in the Queues page outbox table). Delivery is at-least-once —
-receivers must deduplicate (e.g. on `aggregate_id` + `event`). Without a
-webhook URL, rows are marked `PUBLISHED` as the durable DB record (previous
-behavior).
+when a secret is configured. The envelope carries a stable **`id`** (the
+outbox row id, identical across retries) and a **`timestamp`** — receivers
+should deduplicate on `id` and may enforce a freshness window against
+`timestamp` for replay resistance. Secrets support rotation: configure a
+comma-separated list (`new,old`) — the first secret signs; receivers should
+verify against each secret during the rotation window, then drop the old
+one. Non-2xx responses retry with exponential backoff up to
+`LATCH_WEBHOOK_MAX_ATTEMPTS`, then the row is marked `FAILED` (inspect in
+the Queues page outbox table). Delivery is at-least-once. Without a webhook
+URL, rows are marked `PUBLISHED` as the durable DB record.
+
+Outbound delivery uses a pinned-IP connector (`latch/httpsec.py`): the host
+is resolved once, every IP is validated (metadata/link-local always
+blocked; private/loopback only with `LATCH_WEBHOOK_ALLOW_PRIVATE=true`),
+the connection goes to a validated IP with TLS SNI + hostname verification
+preserved, redirects are never followed, and one monotonic deadline bounds
+DNS+connect+TLS+body. In production, prefer permitting only `80/443` and
+consider an egress proxy for defense in depth.
 
 ## Passwords
 
@@ -160,6 +172,19 @@ API-key-only principals cannot change passwords (they have none).
   set `LATCH_TOTP_ENCRYPTION_KEY`, restart the API. Users enroll under
   **Settings → Two-factor authentication** (manual secret key or otpauth
   URI for authenticator apps) and are challenged at every password login.
+  MFA tickets are bound at issuance to the browser or machine flow — a
+  browser ticket can never be upgraded to a bearer token by adding a
+  header, and machine tickets require the machine indication.
+- **Password reset**: “Forgot password?” on the login page sends a
+  single-use, 30-minute reset link by email when `LATCH_SMTP_HOST` is
+  configured. Responses are generic (no account enumeration); confirming a
+  reset revokes all of the user's sessions. Without SMTP configured the
+  request still returns success but no email is sent (logged) — configure
+  SMTP in production.
+- **Metrics auth**: `GET /metrics` (Prometheus) requires either
+  `LATCH_METRICS_TOKEN` as a Bearer credential or any authenticated
+  principal. `/health/live` is unauthenticated by design; `/health/ready`
+  returns only `{status, database}` (no internal details).
 
 ## Platform tenants (super-admins)
 

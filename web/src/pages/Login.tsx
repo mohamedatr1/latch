@@ -20,6 +20,8 @@ export default function LoginPage() {
 
   const [mfaTicket, setMfaTicket] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState("");
+  const [showReset, setShowReset] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
 
   useEffect(() => {
     api.oidcConfigured().then((c) => setOidcEnabled(c.enabled)).catch(() => setOidcEnabled(false));
@@ -179,6 +181,45 @@ export default function LoginPage() {
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create tenant & admin"}
           </button>
         </form>
+
+        {mode === "login" && !showReset && (
+          <p style={{ marginTop: 12, marginBottom: 0 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => { setShowReset(true); setError(null); }}
+            >
+              Forgot password?
+            </button>
+          </p>
+        )}
+        {mode === "login" && showReset && (
+          resetSent ? (
+            <p role="status" style={{ marginTop: 14 }}>
+              If an account exists for that tenant and email, a reset link is on its way.
+              Check your inbox (it expires in 30 minutes).
+            </p>
+          ) : (
+            <form
+              style={{ marginTop: 14 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                setError(null);
+                api.requestPasswordReset(tenantSlug, email)
+                  .then(() => setResetSent(true))
+                  .catch(() => setResetSent(true)); // generic response either way
+              }}
+            >
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Enter your tenant slug and email above, then request a reset link.
+                (Uses the Tenant slug / Email fields from the sign-in form.)
+              </p>
+              <button type="submit" className="btn btn-secondary btn-block">
+                Email me a reset link
+              </button>
+            </form>
+          )
+        )}
 
         {oidcEnabled && mode === "login" && (
           <div style={{ marginTop: 18 }}>

@@ -16,7 +16,8 @@ async def _run_to_completion(client, token, workflow_id="wf"):
 
 
 def test_health_endpoints(client):
-    assert client.get("/health/live").json() == {"status": "ok"}
+    live = client.get("/health/live").json()
+    assert live["status"] == "ok" and live["version"]  # versioned liveness payload
     ready = client.get("/health/ready")
     assert ready.status_code == 200 and ready.json()["database"] == "ok"
 
@@ -319,7 +320,8 @@ async def test_signal_api_and_prometheus_metrics(client, tenant_a):
     done = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token)).json()
     assert done["status"] == "COMPLETED"
 
-    metrics = client.get("/metrics")
+    assert client.get("/metrics").status_code == 401  # diagnostics require auth
+    metrics = client.get("/metrics", headers=auth(token))
     assert metrics.status_code == 200
     assert "latch_activities" in metrics.text
     assert 'latch_activities{status="COMPLETED"}' in metrics.text
@@ -416,6 +418,8 @@ def test_database_rate_limiting(client):
 
     app = create_app(Settings(rate_limit_per_minute=3, rate_limit_backend="database"))
     with TestClient(app) as limited_client:
-        statuses = [limited_client.get("/health/live").status_code for _ in range(4)]
-    assert statuses[:3] == [200, 200, 200]
+        # /health/live is limiter-exempt by design; probe a normal route.
+        assert limited_client.get("/health/live").status_code == 200
+        statuses = [limited_client.get("/api/v1/runs").status_code for _ in range(4)]
+    assert statuses[:3] == [401, 401, 401]
     assert statuses[3] == 429

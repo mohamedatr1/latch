@@ -136,5 +136,15 @@ class SignalDeliverIn(BaseModel):
     payload: dict[str, Any] = {}
 
 
+class PasswordResetRequestIn(BaseModel):
+    tenant_slug: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=320)
+
+
+class PasswordResetConfirmIn(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
 # ---------------------------------------------------------------------------
 # App factory

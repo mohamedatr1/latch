@@ -1,13 +1,13 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-12 23:34 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-13 00:58 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
 `.ruff_cache`, `*.egg-info`, `*.pyc`, `*.tsbuildinfo`, `*.log`, binary files,
 and generated lockfiles (pass `--include-lockfiles` to include them).
 
-Files included: **106** (binary files skipped: 0).
+Files included: **115** (binary files skipped: 0).
 
 ## Contents
 
@@ -15,6 +15,7 @@ Files included: **106** (binary files skipped: 0).
 - [`.github/workflows/ci.yml`](#.github/workflows/ci.yml)
 - [`.gitignore`](#.gitignore)
 - [`alembic/env.py`](#alembic/env.py)
+- [`alembic/versions/1cb65805a9da_mfa_flow_and_password_resets.py`](#alembic/versions/1cb65805a9da_mfa_flow_and_password_resets.py)
 - [`alembic/versions/5005c75f77e9_quotas_and_signal_deadlines.py`](#alembic/versions/5005c75f77e9_quotas_and_signal_deadlines.py)
 - [`alembic/versions/949b8cf7601c_initial_schema.py`](#alembic/versions/949b8cf7601c_initial_schema.py)
 - [`alembic/versions/c08f1d602e06_oidc_mfa_platform_notifications.py`](#alembic/versions/c08f1d602e06_oidc_mfa_platform_notifications.py)
@@ -35,6 +36,7 @@ Files included: **106** (binary files skipped: 0).
 - [`examples/integrations.py`](#examples/integrations.py)
 - [`examples/sample_worker.py`](#examples/sample_worker.py)
 - [`FINAL_AUDIT.md`](#FINAL_AUDIT.md)
+- [`FINAL_CLOSURE_AUDIT.md`](#FINAL_CLOSURE_AUDIT.md)
 - [`FINAL_RELEASE_REPORT.md`](#FINAL_RELEASE_REPORT.md)
 - [`OPERATIONS.md`](#OPERATIONS.md)
 - [`ops/prometheus/alerts.yml`](#ops/prometheus/alerts.yml)
@@ -42,8 +44,10 @@ Files included: **106** (binary files skipped: 0).
 - [`PROJECT_PLAN.md`](#PROJECT_PLAN.md)
 - [`pyproject.toml`](#pyproject.toml)
 - [`README.md`](#README.md)
+- [`REMAINING_RISKS.md`](#REMAINING_RISKS.md)
 - [`scripts/backup_restore_test.py`](#scripts/backup_restore_test.py)
 - [`scripts/browser_e2e.py`](#scripts/browser_e2e.py)
+- [`scripts/check_versions.py`](#scripts/check_versions.py)
 - [`scripts/clean_install_test.py`](#scripts/clean_install_test.py)
 - [`scripts/failure_injection.py`](#scripts/failure_injection.py)
 - [`scripts/generate_all_project.py`](#scripts/generate_all_project.py)
@@ -70,6 +74,7 @@ Files included: **106** (binary files skipped: 0).
 - [`src/latch/models.py`](#src/latch/models.py)
 - [`src/latch/observability.py`](#src/latch/observability.py)
 - [`src/latch/oidc.py`](#src/latch/oidc.py)
+- [`src/latch/ratelimit.py`](#src/latch/ratelimit.py)
 - [`src/latch/schemas.py`](#src/latch/schemas.py)
 - [`src/latch/security.py`](#src/latch/security.py)
 - [`src/latch/serializers.py`](#src/latch/serializers.py)
@@ -85,12 +90,15 @@ Files included: **106** (binary files skipped: 0).
 - [`tests/integration/test_browser_auth.py`](#tests/integration/test_browser_auth.py)
 - [`tests/integration/test_engine.py`](#tests/integration/test_engine.py)
 - [`tests/integration/test_identity_platform.py`](#tests/integration/test_identity_platform.py)
+- [`tests/integration/test_mfa_flow.py`](#tests/integration/test_mfa_flow.py)
+- [`tests/integration/test_rate_limiting.py`](#tests/integration/test_rate_limiting.py)
 - [`tests/integration/test_sdk_contract.py`](#tests/integration/test_sdk_contract.py)
 - [`tests/unit/__init__.py`](#tests/unit/__init__.py)
 - [`tests/unit/test_cron.py`](#tests/unit/test_cron.py)
 - [`tests/unit/test_domain.py`](#tests/unit/test_domain.py)
 - [`tests/unit/test_httpsec.py`](#tests/unit/test_httpsec.py)
 - [`tests/unit/test_integrations.py`](#tests/unit/test_integrations.py)
+- [`tests/unit/test_versions.py`](#tests/unit/test_versions.py)
 - [`THREAT_MODEL.md`](#THREAT_MODEL.md)
 - [`web/.env.example`](#web/.env.example)
 - [`web/index.html`](#web/index.html)
@@ -108,6 +116,7 @@ Files included: **106** (binary files skipped: 0).
 - [`web/src/pages/Ops.tsx`](#web/src/pages/Ops.tsx)
 - [`web/src/pages/Overview.tsx`](#web/src/pages/Overview.tsx)
 - [`web/src/pages/Platform.tsx`](#web/src/pages/Platform.tsx)
+- [`web/src/pages/ResetPassword.tsx`](#web/src/pages/ResetPassword.tsx)
 - [`web/src/pages/RunDetail.tsx`](#web/src/pages/RunDetail.tsx)
 - [`web/src/pages/Runs.tsx`](#web/src/pages/Runs.tsx)
 - [`web/src/pages/Schedules.tsx`](#web/src/pages/Schedules.tsx)
@@ -350,6 +359,53 @@ if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
+```
+
+## alembic/versions/1cb65805a9da_mfa_flow_and_password_resets.py
+
+```py
+"""mfa_flow_and_password_resets
+
+Revision ID: 1cb65805a9da
+Revises: c949f4f6de44
+Create Date: 2026-12-13 00:25:20.478631+00:00
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from alembic import op
+import sqlalchemy as sa
+
+
+revision: str = '1cb65805a9da'
+down_revision: str | None = 'c949f4f6de44'
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+def upgrade() -> None:
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.create_table('password_resets',
+    sa.Column('token_hash', sa.String(length=64), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('used_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('token_hash')
+    )
+    op.create_index(op.f('ix_password_resets_user_id'), 'password_resets', ['user_id'], unique=False)
+    op.add_column('mfa_tickets', sa.Column('flow', sa.String(length=16), server_default='browser', nullable=False))
+    # ### end Alembic commands ###
+
+
+def downgrade() -> None:
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.drop_column('mfa_tickets', 'flow')
+    op.drop_index(op.f('ix_password_resets_user_id'), table_name='password_resets')
+    op.drop_table('password_resets')
+    # ### end Alembic commands ###
 ```
 
 ## alembic/versions/5005c75f77e9_quotas_and_signal_deadlines.py
@@ -1983,61 +2039,112 @@ Baseline: `5f74a2a`. Findings are pre-fix; remediation proof lives in the test f
 - `pytest`: 90 passed, 1 skipped · Browser E2E 8/8 · CI green at `5f74a2a`
 ```
 
+## FINAL_CLOSURE_AUDIT.md
+
+```markdown
+# Latch — Final Closure Audit (Round 3)
+
+Baseline: `b6c53f4`. Method: direct code inspection before any modification this round. Each finding names the exact location and the test that must prove its correction.
+
+## Confirmed defects
+
+### C1 — Rate limiter fails open on database errors (HIGH)
+`src/latch/api.py` `_db_rate_limited()` (~line 179): `except Exception: log...; return False` — a database outage silently disables **all** rate limiting including login/token/MFA/reset abuse protection, and the log line includes raw `str(exc)` (connection details). No failure metrics.
+**Proof required:** auth-sensitive paths return 503 `RATE_LIMIT_UNAVAILABLE` when the limiter DB is unavailable; non-sensitive paths fail open with a counter; two app instances sharing the DB enforce one shared limit; concurrent increments are exact. Tests: `tests/integration/test_rate_limiting.py`.
+
+### C2 — `/health/ready` leaks exception text (MEDIUM)
+`src/latch/api.py:544`: readiness error response includes `"detail": str(exc)` — database hostnames/DSN fragments/SQL errors to unauthenticated callers.
+**Fix:** controlled `{status, database}` body only; detail logged server-side with type-only classification. Test: broken-DB readiness returns 503 with no internal markers.
+
+### C3 — MFA client-type reclassification (HIGH)
+`src/latch/api.py:712` (mfa_verify): `machine = request.headers.get("X-Latch-Client") == "machine"` — anyone holding a *browser* MFA ticket can self-declare machine flow and receive a bearer token. The ticket is not bound to the flow that issued it.
+**Fix:** `mfa_tickets.flow` column set at issuance (`browser` from /auth/login, `machine` from /auth/token); verify enforces the bound flow (browser tickets never yield tokens; machine tickets require the machine header). Tests: cross-flow attempts in `test_identity_platform.py`.
+
+### C4 — No password-reset flow (MEDIUM, spec gap)
+No reset endpoints exist; accounts with forgotten passwords require DB surgery. Spec §12 expects reset tests.
+**Fix:** request (always generic 200) → single-use hashed token (30 min) delivered only via configured SMTP → confirm (revokes all sessions). Tests with captured SMTP.
+
+### C5 — Outbound HTTP lacks an overall deadline and header bounds (MEDIUM)
+`src/latch/httpsec.py` `safe_request`: per-operation timeout exists, but there is no monotonic overall deadline across DNS/connect/TLS/write/read, no header-size bound, and chunked framing is treated as raw body. A slow-drip server can hold a worker thread far beyond the configured timeout.
+**Fix:** monotonic deadline shared by all phases, header block cap, bounded body (already), slow/oversized socket tests in `tests/unit/test_httpsec.py`.
+
+### C6 — Version drift (MEDIUM)
+`pyproject.toml` = 1.4.0, `src/latch/__init__.py` = 1.0.0, `src/latch_sdk/__init__.py` = 1.0.0, FastAPI title version hard-coded `1.0.0` (`api.py:159`), TS package = 1.4.0. `scripts/check_versions.py` + CI step will fail on drift; single source = importlib metadata from pyproject.
+
+### C7 — Unauthenticated `/metrics` (LOW)
+Prometheus exposition is aggregate-only but unauthenticated. Restrict to a configured metrics token (`LATCH_METRICS_TOKEN`) or any authenticated principal; document scraper auth.
+
+### C8 — Production startup validation gaps (MEDIUM)
+Refusal exists for cookie/CORS/OIDC-HTTPS, but not for: `memory` rate-limit backend in production, session TTL > 30 days in production, or invalid `LATCH_ENVIRONMENT`. Fix + startup tests.
+
+## Already-verified areas (regression-guarded, no change planned)
+Fencing on complete/fail/heartbeat/park writes; SKIP LOCKED claiming; lease expiry + reconciler; transactional outbox with stable event IDs; tenant isolation across all routers; OIDC PKCE/nonce/JWKS/iss-aud-exp-azp checks; SSRF pinned-IP connector (round 2); cookie+CSRF browser auth (round 2).
+
+## Documentation inconsistencies found
+- `FINAL_RELEASE_REPORT.md` gate table predates round-3 fixes (rewritten this round).
+- `SECURITY.md` known-limitations mentioned limiter fail-open for all paths (now auth-sensitive fail-closed).
+- No password-reset documentation existed (feature absent).
+
+## Remediation order
+Rate-limit policy + module extraction → health/metrics hardening → MFA flow binding (+migration) → password reset (+migration) → httpsec deadline/headers → version unification + CI drift check → production config refusal → tests → docs (`FINAL_RELEASE_REPORT.md`, `REMAINING_RISKS.md`) → full verification → release v1.5.0.
+```
+
 ## FINAL_RELEASE_REPORT.md
 
 ````markdown
-# Latch — Final Release Report
+# Latch — Final Release Report (v1.5.0, identity/session/network closure)
 
-Baseline: audit in `FINAL_AUDIT.md` (commit `6ee7cf9`). This report records the hardening pass against the §13 acceptance gates. Statuses: **VERIFIED** (executed evidence) · **PARTIALLY VERIFIED** · **NOT VERIFIED** · **BLOCKED**.
+Supersedes the previous round's report. Audit trail: `FINAL_CLOSURE_AUDIT.md`. Residual risks: `REMAINING_RISKS.md`. Statuses: **VERIFIED** · **PARTIALLY VERIFIED** · **NOT VERIFIED** · **BLOCKED**.
 
 ## Acceptance gates
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Browser auth no longer stores bearer tokens in localStorage | **VERIFIED** | `web/src/api.ts` rewritten: no `getToken/setToken`/web storage; session rides the HttpOnly `latch_session` cookie; grep shows no token-storage code (theme preference only). Browser login smoke passes with cookie-only auth. |
-| OIDC never puts session tokens in URLs | **VERIFIED** | Callback sets HttpOnly cookie and redirects to clean `frontend_url/`; test asserts exact redirect `http://localhost:4173/` and no `token=` in URL. |
-| CSRF protection works | **VERIFIED** | Double-submit cookie (`latch_csrf` readable × `X-CSRF-Token` header) enforced in `principal()` for cookie-authenticated mutations; tests: missing header → 403 `CSRF_FAILED`, with header → 201; Bearer clients exempt. |
-| Authentication & tenant-isolation tests pass | **VERIFIED** | `test_browser_auth.py`, `test_identity_platform.py`, adversarial cross-tenant tests in `test_api.py` (runs/definitions/events/cancel/schedules/quotas/signals), impersonation + rollback + effect-once tests in `test_engine.py`. |
-| Worker crash recovery | **VERIFIED** | `scripts/failure_injection.py`: real subprocess killed mid-activity → lease expiry → replacement worker completes (attempt 2, fencing 1→2). |
-| Fencing behavior | **VERIFIED** | Forged worker_id and wrong-token completions/failures rejected (`lease_lost`); stale-worker-after-reclaim test. |
-| Database migrations pass | **VERIFIED** | Alembic up/down/up on scratch DBs locally and in CI; migrations 0001–0005 additive only (no history rewrites). Upgrade-from-previous-release spot-checked by sequential revision application in CI migration step + local `latch` DB upgraded in place with data preserved. |
-| SDK contract tests pass | **VERIFIED** | `tests/integration/test_sdk_contract.py`: Python SDK vs real uvicorn subprocess (bootstrap→definition→run→idempotent replay→schedules→404 error shape) + MockTransport retry tests (5xx retried, 4xx never). TS SDK builds in CI and its demo ran live to COMPLETED. |
-| Backup restoration verified | **VERIFIED** | `scripts/backup_restore_test.py` PASS on seeded data locally and as a CI step (seed → pg_dump → restore → row-count match). |
-| Production installation works | **PARTIALLY VERIFIED** | `scripts/clean_install_test.py` PASS: fresh venv from pyproject + fresh DB + migrations + `latch-server`/`latch-worker` from the clean venv + live workflow COMPLETED. Linux systemd install is syntax-checked (`bash -n` in CI) but not executed (build host is Windows); Windows installer script is PowerShell-parser-validated here but not executed end-to-end. Docker Compose: **BLOCKED** (no Docker in this environment; packaging intentionally removed earlier per owner instruction — native deployment is the supported path). |
-| Security scans reviewed | **VERIFIED** | `pip-audit --strict` clean (run locally and in CI); ruff + mypy clean. One real bug found by live-server contract testing and fixed: 204 responses used `JSONResponse(content=None)` (“null” body) which made uvicorn error mid-stream through BaseHTTPMiddleware and **roll back the transaction after the client saw 204** — all 204s now use empty `Response`. Regression: CORS preflight must allow `X-CSRF-Token` (test added). |
-| No unresolved critical/high vulnerabilities | **VERIFIED** (as far as testable here) | Audit findings remediated: cookie auth, OIDC PKCE/nonce/JWKS verification, verified-email linking gate, stable (iss, sub) mapping, SSRF guard on webhook targets, production config refusal (wildcard CORS), CSP/no-store headers. Residual risks documented in `SECURITY.md`/`THREAT_MODEL.md`. |
-| Full CI passes | **VERIFIED** | GitHub Actions backend (lint, format, mypy, migrations, unit+integration, seed+backup drill, audit, bash -n) and frontend (ci, typecheck, build, TS SDK build) green on the release commit (see Actions tab). |
+| Browser responses contain no session bearer tokens | **VERIFIED** | Browser login/bootstrap/MFA-verify return tenant/user only (`include_token=False` default); tests assert `"access_token" not in` browser responses (`test_browser_auth.py`, `test_identity_platform.py`, `test_api.py`). Machine flow is a separate contract: `POST /api/v1/auth/token`. |
+| No token in browser storage or URLs | **VERIFIED** | Frontend grep-clean for token storage (theme pref only); OIDC callback redirects to clean `frontend_url/` with HttpOnly cookie, no query token (asserted in tests). |
+| Production cookie config fails closed | **VERIFIED** | Startup raises `RuntimeError` for insecure cookie/CORS/OIDC-HTTPS/session-TTL/memory-limiter configs; tests cover each refusal + one valid production config. |
+| Sensitive rate limiting fails safely | **VERIFIED** | `latch/ratelimit.py`: auth-sensitive paths → 503 `RATE_LIMIT_UNAVAILABLE` when the store is down; other paths fail open with failure counters (`/metrics` exposes them). Tests: outage during login (503, no leak), non-sensitive route still answered, shared limit across two app instances, exact concurrent increments (16 threads → 10 allow / 6 limited). |
+| Health endpoints disclose no internals | **VERIFIED** | `/health/ready` returns only `{status, database}` (test asserts no DSN/host/detail leakage with a broken factory); `/health/live` is limiter-exempt and returns `{status, version}`; `/metrics` requires metrics-token or authenticated principal (401 unauthenticated — tested). |
+| MFA cannot be reclassified by headers | **VERIFIED** | Tickets bound to issuing flow (`mfa_tickets.flow`); browser ticket + machine header still yields cookie-only response; machine ticket without header → 403 `FLOW_MISMATCH` and survives for correct retry; concurrent verify consumes atomically (exactly one winner). Tests in `test_mfa_flow.py`. |
+| Password reset secure | **VERIFIED** | Generic 200s (no enumeration), hashed single-use 30-min tokens, SMTP-only delivery, confirm revokes all sessions; full flow + replay + old-password-dead tested with captured SMTP. |
+| OIDC identity mapping correct | **VERIFIED** (stub IdP) | (issuer, subject) only — email linking removed; tampered signature, wrong nonce, unverified-email takeover, state reuse all rejected; PKCE S256 + code_verifier asserted at the token endpoint. Hosted-provider interop: **NOT VERIFIED** (no external IdP credentials in this environment). |
+| Webhook SSRF enforced at connection boundary | **VERIFIED** | `latch/httpsec.py` pinned-IP connector: single resolution (rebinding flip test counts exactly one `getaddrinfo`), metadata/link-local always blocked, redirect-to-metadata not followed, oversized headers rejected, overall monotonic deadline (slow-body test), bounded response bodies, pinned-TLS test with local CA proves SNI/hostname verification survives IP pinning. |
+| Webhook delivery contract | **VERIFIED** | Envelope carries stable `id` + `timestamp`; HMAC signing with rotation list (first secret signs); retries→FAILED visible; delivery tests assert signature + stable id across attempts. |
+| Fencing protects all writes | **VERIFIED** | Complete/fail/heartbeat/park all guarded by (worker, fencing, lease); impersonation test (forged worker/wrong token → `lease_lost` on complete *and* fail); stale-worker-after-reclaim test from earlier rounds still green. |
+| Worker recovery under real PostgreSQL | **VERIFIED** | Failure-injection subprocess kill → lease expiry → replacement worker completes (attempt 2, fencing 2). Claim rollback test proves no phantom attempts. |
+| Tenant isolation | **VERIFIED** | Adversarial cross-tenant tests across runs/definitions/schedules/signals/quotas/notifications/platform. |
+| Migrations | **VERIFIED** | 0001→0006 additive; up/down/up on scratch DBs locally and in CI; previous-release DB upgraded in place locally with data preserved. |
+| Version consistency | **VERIFIED** | Single source (pyproject) → runtime `__version__` via importlib.metadata, FastAPI metadata, health payload, CLI `--version`, Python SDK, TS package. `scripts/check_versions.py` + unit test + CI step fail on drift. |
+| LICENSE present | **VERIFIED** | MIT text at repo root matching pyproject declaration. |
+| Clean deployment & backup restoration | **VERIFIED** (native) | `scripts/clean_install_test.py`: fresh venv + fresh DB + migrations + live workflow COMPLETED. Backup drill (seed→dump→restore→row counts) passes locally and in CI. |
+| Docker deployment | **BLOCKED** | No Docker in this environment; Compose/Dockerfiles were intentionally removed earlier per owner direction — native deployment is the supported path. |
+| systemd / Windows installer execution | **PARTIALLY VERIFIED** | `bash -n` in CI + PowerShell parser locally; not executed on a systemd host or a fresh Windows logon session here. |
+| Full CI | **VERIFIED** | Backend (lint/format/mypy, migrations, 111 tests, seed+backup drill, pip-audit, bash -n, version check) + frontend (typecheck/build, TS SDK build) green on the release commit (see Actions). |
 
-## Key commands run (final pass)
+## Commands run (final pass)
 
 ```
-pytest tests -q                                   → 89 passed, 1 skipped (+1 CORS regression test added after; suite total 90)
-ruff check src tests scripts examples             → clean
-ruff format --check                               → clean
-mypy src/latch src/latch_sdk                      → clean (17→20 files)
+pytest tests -q                                   → 111 passed, 1 skipped
+ruff check/format, mypy src/latch src/latch_sdk   → clean
 pip-audit --strict                                → no known vulnerabilities
-npm --prefix web run typecheck && npm run build   → clean
-npm --prefix sdk/typescript run build             → clean; demo.mjs → COMPLETED live
-python scripts/browser_e2e.py                     → 8/8 steps, 0 page errors (canvas drag+connect, schedules, password change, re-login)
-python scripts/failure_injection.py               → recovered=true (attempt 2, fencing 2)
-python scripts/load_test.py --runs 100 ...        → 100/100, 11.56 runs/s (dev hardware, documented)
-python scripts/backup_restore_test.py             → PASS (seeded)
+scripts/check_versions.py                         → all surfaces agree (1.5.0)
+python scripts/browser_e2e.py                     → 8/8 steps (canvas drag/connect incl.)
+python scripts/failure_injection.py               → recovered, attempt 2, fencing 2
 python scripts/clean_install_test.py              → passed=true (fresh venv+DB+workflow)
-python examples/ecommerce_fulfilment.py           → COMPLETED with 1 payment retry (stub providers; real clients env-gated)
-python examples/demo.py                           → COMPLETED (live services)
+python scripts/backup_restore_test.py             → PASS (seeded, local + CI)
+node sdk/typescript/examples/demo.mjs             → COMPLETED (live API, /auth/token flow)
 ```
 
-## Remaining limitations (honest)
+## Bugs found by this round's live testing (all fixed + regression-tested)
 
-- **Live third-party providers not exercised** (no Stripe/warehouse/carrier credentials in this environment): clients are wired to the real API shapes and verified against protocol-faithful stubs/transports; set the env vars to go live.
-- **OIDC verified against a stub IdP** issuing real RS256 tokens (signature, iss/aud/exp/nonce all checked) — not against a hosted provider account.
-- **Linux systemd execution is NOT VERIFIED** on a systemd host (syntax-checked only); Windows installer likewise parse-checked, not executed against a fresh login session.
-- **Docker Compose: BLOCKED** (no Docker here; removed per owner instruction; native deployment is supported).
-- Rate limiter fails open on DB outage (logged); TLS terminates at the operator's proxy; outbox delivery is at-least-once (receivers must deduplicate).
+1. **204 responses rolled back transactions under uvicorn** (`JSONResponse(content=None)` emits a `null` body; uvicorn aborts mid-stream through BaseHTTPMiddleware *after* headers reached the client, so the DB commit never ran — deletes silently didn't persist). All 204s now use empty `Response`. Caught by the live SDK contract test; TestClient could not see it.
+2. **CORS preflight rejected `X-CSRF-Token`** (header missing from allow-list → every browser POST failed in real browsers while tests passed). Regression test added.
+3. **Session commit race**: auth session row committed only in dependency cleanup, which can run after the response reaches the client — the next request could 401. `_auth_response` now commits explicitly.
+4. **Rate-limiter session-factory resolution** happened outside the failure-policy try block; resolution now occurs inside `ratelimit.check` so outages classify and fail closed correctly.
 
 ## Release decision
 
-**READY** for native production deployment under the conditions above (HTTPS proxy, managed PostgreSQL, secrets via environment, backups tested). Items marked PARTIALLY/NOT VERIFIED are environmental (live provider accounts, systemd host, Docker), not code defects.
+**READY** for native production deployment (HTTPS proxy, managed PostgreSQL, secrets via environment, backups tested). Remaining PARTIALLY/BLOCKED/NOT VERIFIED items are environmental (live provider credentials, systemd host execution, Docker), listed in `REMAINING_RISKS.md` — not code defects.
 ````
 
 ## OPERATIONS.md
@@ -2161,12 +2268,24 @@ verification. Test restores regularly; an untested backup is not a backup.
 Set `LATCH_WEBHOOK_URL` (and optionally `LATCH_WEBHOOK_SECRET`) and every
 outbox event is POSTed as JSON with `X-Latch-Event`,
 `X-Latch-Delivery-Attempt`, and an HMAC `X-Latch-Signature: sha256=…` header
-when a secret is configured. Non-2xx responses retry with exponential
-backoff up to `LATCH_WEBHOOK_MAX_ATTEMPTS`, then the row is marked `FAILED`
-(inspect in the Queues page outbox table). Delivery is at-least-once —
-receivers must deduplicate (e.g. on `aggregate_id` + `event`). Without a
-webhook URL, rows are marked `PUBLISHED` as the durable DB record (previous
-behavior).
+when a secret is configured. The envelope carries a stable **`id`** (the
+outbox row id, identical across retries) and a **`timestamp`** — receivers
+should deduplicate on `id` and may enforce a freshness window against
+`timestamp` for replay resistance. Secrets support rotation: configure a
+comma-separated list (`new,old`) — the first secret signs; receivers should
+verify against each secret during the rotation window, then drop the old
+one. Non-2xx responses retry with exponential backoff up to
+`LATCH_WEBHOOK_MAX_ATTEMPTS`, then the row is marked `FAILED` (inspect in
+the Queues page outbox table). Delivery is at-least-once. Without a webhook
+URL, rows are marked `PUBLISHED` as the durable DB record.
+
+Outbound delivery uses a pinned-IP connector (`latch/httpsec.py`): the host
+is resolved once, every IP is validated (metadata/link-local always
+blocked; private/loopback only with `LATCH_WEBHOOK_ALLOW_PRIVATE=true`),
+the connection goes to a validated IP with TLS SNI + hostname verification
+preserved, redirects are never followed, and one monotonic deadline bounds
+DNS+connect+TLS+body. In production, prefer permitting only `80/443` and
+consider an egress proxy for defense in depth.
 
 ## Passwords
 
@@ -2205,6 +2324,19 @@ API-key-only principals cannot change passwords (they have none).
   set `LATCH_TOTP_ENCRYPTION_KEY`, restart the API. Users enroll under
   **Settings → Two-factor authentication** (manual secret key or otpauth
   URI for authenticator apps) and are challenged at every password login.
+  MFA tickets are bound at issuance to the browser or machine flow — a
+  browser ticket can never be upgraded to a bearer token by adding a
+  header, and machine tickets require the machine indication.
+- **Password reset**: “Forgot password?” on the login page sends a
+  single-use, 30-minute reset link by email when `LATCH_SMTP_HOST` is
+  configured. Responses are generic (no account enumeration); confirming a
+  reset revokes all of the user's sessions. Without SMTP configured the
+  request still returns success but no email is sent (logged) — configure
+  SMTP in production.
+- **Metrics auth**: `GET /metrics` (Prometheus) requires either
+  `LATCH_METRICS_TOKEN` as a Bearer credential or any authenticated
+  principal. `/health/live` is unauthenticated by design; `/health/ready`
+  returns only `{status, database}` (no internal details).
 
 ## Platform tenants (super-admins)
 
@@ -2365,11 +2497,11 @@ document is locally reproducible.
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
 | 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 90 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
-| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (96 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
+| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (111 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **96 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **111 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (8/8 UI steps incl. canvas drag/connect, screenshot in `.local/`)
@@ -2421,7 +2553,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "latch"
-version = "1.4.0"
+version = "1.5.0"
 description = "PostgreSQL-backed durable workflow execution engine"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -2549,6 +2681,74 @@ file header for details, including the worker-pool handler contract.
 
 See `ARCHITECTURE.md`, `OPERATIONS.md`, `SECURITY.md`, and `TESTING.md`.
 ````
+
+## REMAINING_RISKS.md
+
+```markdown
+# Latch — Remaining Risks & Known Limitations
+
+Explicit residual risks after the v1.5.0 hardening pass. Anything here is a
+known, documented tradeoff — not a surprise defect.
+
+## Security
+
+- **Live provider verification is environment-bound.** Stripe/warehouse/
+  carrier clients and the OIDC flow are verified against protocol-faithful
+  local stubs (signed JWTs, JWKS rotation, MockTransport). They have not
+  been exercised against hosted provider accounts — that requires your
+  credentials and is an operational step, not a code gap.
+- **Rate limiter fails open for non-auth-sensitive routes** when its
+  PostgreSQL store is unreachable (auth routes fail closed with 503).
+  Counter increments are still bounded and failures are counted/logged;
+  keep PostgreSQL highly available and enforce limits at the edge too.
+- **Outbound webhook SSRF** is enforced at connection time via pinned-IP
+  delivery, but defense in depth still recommends an egress proxy/firewall
+  in production. In production, prefer allowing only ports 80/443
+  (default policy); private targets need explicit opt-in.
+- **Password-reset tokens travel in email links.** They are single-use,
+  expire in 30 minutes, stored hashed, and scrubbed from the browser URL
+  immediately on the reset page — but email transport security is only as
+  strong as your SMTP/TLS configuration.
+- **Browser XSS** in a third-party script would no longer reach a token
+  (HttpOnly cookie), but could still perform actions with the session.
+  Keep the UI dependency-light and patched.
+
+## Distributed execution
+
+- **At-least-once delivery is inherent.** Handlers with external side
+  effects must be idempotent (provider idempotency keys or
+  check-before-effect). Latch guarantees exactly-once *state recording* in
+  PostgreSQL, never exactly-once external effects.
+- **Database interruption** is handled by transactional state + reconciler
+  recovery; a full PostgreSQL crash/restart drill was observed live during
+  development (cluster crashed and recovered with data intact) but is not
+  an automated suite test, because the suite shares the dev cluster.
+- **Single PostgreSQL primary** is the scaling ceiling; measured load
+  numbers in `PROJECT_PLAN.md` are from dev hardware.
+- **Outbox webhook delivery** holds row locks during HTTP calls (bounded
+  by timeouts/deadline); receivers must tolerate redelivery and may
+  enforce a timestamp freshness window.
+
+## Operations
+
+- **systemd/Windows installers** are syntax-verified (`bash -n` in CI,
+  PowerShell parser locally) but not executed on those platforms here.
+- **Docker deployment is BLOCKED** in this environment (no Docker) and was
+  intentionally removed from the product surface earlier — native
+  installation is the supported path.
+- **TLS** terminates at your reverse proxy; the app itself never trusts
+  `X-Forwarded-*` headers and does not terminate TLS.
+- **Metrics endpoint** requires a metrics token or an authenticated
+  principal; configure your scraper accordingly (`ops/prometheus/`).
+
+## Product gaps (by design, not defects)
+
+- Workers are Python-only (handlers must be Python async functions or call
+  out to sidecar services over HTTP/gRPC).
+- No multi-region/active-active story: one PostgreSQL primary, workers and
+  API replicas scale horizontally within it.
+- Retention purge is delete-by-age only (no archival/tiering).
+```
 
 ## scripts/backup_restore_test.py
 
@@ -3082,6 +3282,58 @@ def main() -> int:
         ensure_port_free(WEB_PORT)
     print(json.dumps(EVIDENCE, indent=2))
     return 0 if EVIDENCE.get("passed") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+## scripts/check_versions.py
+
+```py
+"""Fail if version metadata drifts across packaging/runtime/SDK surfaces.
+
+Single source of truth: pyproject.toml [project].version. Runtime versions
+come from importlib.metadata; the TypeScript package.json is checked here
+and in CI. Exits non-zero on any mismatch.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+
+def main() -> int:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    expected = pyproject["project"]["version"]
+
+    from latch import __version__ as latch_version
+    from latch_sdk import __version__ as sdk_version
+
+    ts_version = json.loads((ROOT / "sdk" / "typescript" / "package.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+
+    versions = {
+        "pyproject.toml": expected,
+        "latch.__version__": latch_version,
+        "latch_sdk.__version__": sdk_version,
+        "sdk/typescript/package.json": ts_version,
+    }
+    for name, value in versions.items():
+        print(f"{name}: {value}")
+    mismatched = {k: v for k, v in versions.items() if v != expected}
+    if mismatched:
+        print(f"VERSION DRIFT vs pyproject ({expected}): {mismatched}", file=sys.stderr)
+        return 1
+    print(f"all versions agree: {expected}")
+    return 0
 
 
 if __name__ == "__main__":
@@ -3976,7 +4228,7 @@ process.exit(finished.status === "COMPLETED" ? 0 : 1);
 ```json
 {
   "name": "latch-sdk",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "TypeScript client for the Latch durable workflow engine",
   "license": "MIT",
   "type": "module",
@@ -4216,6 +4468,18 @@ export class LatchClient {
   }
   mfaDisable(password: string) {
     return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password });
+  }
+  requestPasswordReset(tenantSlug: string, email: string) {
+    return this.request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/request", {
+      tenant_slug: tenantSlug,
+      email,
+    });
+  }
+  confirmPasswordReset(token: string, newPassword: string) {
+    return this.request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/confirm", {
+      token,
+      new_password: newPassword,
+    });
   }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");
@@ -4549,8 +4813,11 @@ via your platform's secret manager. The database password lives only inside
 
 - TLS must be terminated at your reverse proxy in production; Latch serves
   plain HTTP itself and never trusts `X-Forwarded-*` headers.
-- Rate limiting fails open if the limiter table is unreachable (logged);
-  keep PostgreSQL highly available and also enforce limits at the edge.
+- Rate limiting **fails closed for authentication-sensitive operations**
+  (login, token issuance, MFA, password reset/change, bootstrap): if the
+  limiter store is unavailable they return 503 instead of proceeding
+  uncounted; other routes fail open (logged + counted). Keep PostgreSQL
+  highly available and also enforce limits at the edge.
 - Bearer tokens (API keys / token-endpoint sessions) must be protected in
   transit (TLS) and at rest by clients; XSS in a *different* origin cannot
   read the HttpOnly cookie, but remains a reason to keep the UI patched.
@@ -4568,7 +4835,19 @@ issues with exploit details for unpatched flaws.
 ```py
 """Latch — PostgreSQL-backed durable workflow execution engine."""
 
-__version__ = "1.0.0"
+from __future__ import annotations
+
+from importlib.metadata import PackageNotFoundError, version
+
+
+def _detect_version() -> str:
+    try:
+        return version("latch")
+    except PackageNotFoundError:  # pragma: no cover - source tree without install
+        return "0.0.0-dev"
+
+
+__version__ = _detect_version()
 ```
 
 ## src/latch/api.py
@@ -4579,11 +4858,8 @@ __version__ = "1.0.0"
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import secrets
-import time
 import uuid
-from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -4591,10 +4867,11 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from latch import ratelimit
 from latch.cron import CronSchedule
 from latch.httpsec import url_block_reason
 
@@ -4621,6 +4898,7 @@ from latch.models import (
     NotificationChannel,
     OidcState,
     OutboxEvent,
+    PasswordReset,
     Schedule,
     Tenant,
     User,
@@ -4650,6 +4928,8 @@ from latch.schemas import (
     MfaDisableIn,
     MfaVerifyIn,
     NotificationIn,
+    PasswordResetConfirmIn,
+    PasswordResetRequestIn,
     PlatformPatchIn,
     PlatformTenantIn,
     QuotasIn,
@@ -4724,6 +5004,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             problems.append(f"cookie SameSite must be lax/strict (got {settings.cookie_samesite!r})")
         if settings.oidc_issuer_url and not settings.oidc_issuer_url.startswith("https://"):
             problems.append("OIDC issuer must use HTTPS in production")
+        if settings.rate_limit_backend != "database":
+            problems.append(
+                "rate limiting must use the database backend in production (memory is single-process)"
+            )
+        if not (1 <= settings.session_ttl_days <= 30):
+            problems.append(f"session TTL must be 1..30 days in production (got {settings.session_ttl_days})")
         if problems:
             raise RuntimeError(
                 "refusing to start with unsafe production configuration: " + "; ".join(problems)
@@ -4732,10 +5018,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log_event(logger, 30, "config.production_mfa_not_configured")
         if settings.webhook_url and not settings.webhook_secret:
             log_event(logger, 30, "config.production_webhook_unsigned")
-    app = FastAPI(title="Latch", version="1.0.0", description="Durable workflow execution engine")
+    from latch import __version__ as _version
+
+    app = FastAPI(title="Latch", version=_version, description="Durable workflow execution engine")
     app.state.settings = settings
-    buckets: dict[str, deque[float]] = defaultdict(deque)
-    app.state.rate_buckets = buckets
 
     app.add_middleware(
         CORSMiddleware,
@@ -4752,53 +5038,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # -- middleware ------------------------------------------------------
-    def _db_rate_limited(bucket_key: str) -> bool:
-        """Atomic fixed-window counter in PostgreSQL (multi-instance safe)."""
-        session = get_session_factory()()
-        try:
-            window = datetime.now(UTC).replace(second=0, microsecond=0)
-            key = hashlib.sha256(bucket_key.encode()).hexdigest()[:32]
-            count = session.execute(
-                text(
-                    "INSERT INTO rate_limit_buckets (bucket_key, window_start, count) "
-                    "VALUES (:k, :w, 1) "
-                    "ON CONFLICT (bucket_key, window_start) "
-                    "DO UPDATE SET count = rate_limit_buckets.count + 1 "
-                    "RETURNING count"
-                ),
-                {"k": key, "w": window},
-            ).scalar_one()
-            session.execute(
-                text("DELETE FROM rate_limit_buckets WHERE window_start < :old"),
-                {"old": window - timedelta(hours=1)},
-            )
-            session.commit()
-            return int(count) > settings.rate_limit_per_minute
-        except Exception as exc:  # fail open: limiter outage must not take the API down
-            session.rollback()
-            log_event(logger, 30, "rate_limit_db_failed", error=str(exc))
-            return False
-        finally:
-            session.close()
-
     @app.middleware("http")
     async def observe(request: Request, call_next):
         cid = request.headers.get("X-Correlation-ID") or new_correlation_id()
         correlation_id_var.set(cid)
-        # Per-IP fixed-window rate limit. Default backend is the database
-        # (shared across API replicas); "memory" keeps the old in-process mode.
+        # Per-IP fixed-window rate limiting via latch.ratelimit. Auth-sensitive
+        # paths fail CLOSED (503) when the limiter store is unavailable;
+        # other paths fail open. See latch/ratelimit.py for the full policy.
         bucket_key = request.client.host if request.client else "unknown"
-        limit = settings.rate_limit_per_minute
-        if settings.rate_limit_backend == "database":
-            limited = await asyncio.to_thread(_db_rate_limited, bucket_key)
-        else:
-            bucket = app.state.rate_buckets[bucket_key]
-            now = time.monotonic()
-            while bucket and now - bucket[0] > 60:
-                bucket.popleft()
-            limited = len(bucket) >= limit
-            bucket.append(now)
-        if limited:
+        check_result = await asyncio.to_thread(
+            ratelimit.check,
+            backend=settings.rate_limit_backend,
+            bucket_key=bucket_key,
+            path=request.url.path,
+            limit=settings.rate_limit_per_minute,
+            session_factory=get_session_factory,
+        )
+        if check_result == "unavailable":
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "RATE_LIMIT_UNAVAILABLE",
+                        "message": "authentication temporarily unavailable; retry shortly",
+                        "details": None,
+                        "correlation_id": cid,
+                    }
+                },
+            )
+            resp.headers["X-Correlation-ID"] = cid
+            return resp
+        if check_result == "limited":
             resp = JSONResponse(
                 status_code=429,
                 content={
@@ -5041,7 +5311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resp = JSONResponse(payload, status_code=status_code)
         return _set_session_cookies(resp, token)
 
-    def _password_login(db: Session, tenant_slug: str, email: str, password: str):
+    def _password_login(db: Session, tenant_slug: str, email: str, password: str, flow: str = "browser"):
         """Shared credential check for browser login and the token endpoint.
 
         Returns ("ok", (tenant, user)) or ("mfa", ticket). Raises ApiError
@@ -5065,6 +5335,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 MfaTicket(
                     token_hash=hash_secret(ticket),
                     user_id=user.id,
+                    flow=flow,
                     expires_at=datetime.now(UTC) + timedelta(minutes=5),
                 )
             )
@@ -5104,7 +5375,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # -- health ---------------------------------------------------------------
     @app.get("/health/live")
     def live():
-        return {"status": "ok"}
+        from latch import __version__ as _v
+
+        return {"status": "ok", "version": _v}
 
     @app.get("/health/ready")
     def ready():
@@ -5116,9 +5389,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session.close()
             return {"status": "ok", "database": "ok"}
         except Exception as exc:
-            return JSONResponse(
-                status_code=503, content={"status": "not_ready", "database": "error", "detail": str(exc)}
-            )
+            # Controlled response: never leak DSNs/hosts/SQL/internal paths.
+            log_event(logger, 30, "health.ready_failed", error_class=type(exc).__name__)
+            return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
 
     # -- auth -------------------------------------------------------------------
     @app.post("/api/v1/auth/bootstrap", status_code=201)
@@ -5163,7 +5436,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         instead call /auth/mfa/verify with header to receive the token:
         see `include_token` handling in mfa_verify via `X-Latch-Client: machine`).
         """
-        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password, flow="machine")
         if kind == "mfa":
             return {"mfa_required": True, "mfa_ticket": value}
         tenant, user = value
@@ -5202,6 +5475,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         for row in others:
             row.revoked_at = datetime.now(UTC)
+        db.flush()
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/password-reset/request")
+    def password_reset_request(body: PasswordResetRequestIn, db: Session = Depends(get_db)):
+        """Request a reset email. Always returns the same generic success
+        shape (no account enumeration). The token is emailed only when SMTP
+        is configured; the response never contains the token."""
+        tenant = db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug)).scalar_one_or_none()
+        user = None
+        if tenant is not None and tenant.suspended_at is None:
+            user = db.execute(
+                select(User).where(
+                    User.tenant_id == tenant.id, User.email == body.email, User.is_active.is_(True)
+                )
+            ).scalar_one_or_none()
+        if user is not None:
+            token = secrets.token_urlsafe(32)
+            db.execute(
+                delete(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None))
+            )
+            db.add(
+                PasswordReset(
+                    token_hash=hash_secret(token),
+                    user_id=user.id,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=30),
+                )
+            )
+            db.flush()
+            if settings.smtp_host:
+                import smtplib
+
+                link = f"{settings.frontend_url}/reset-password?token={token}"
+                message = (
+                    f"Subject: [Latch] Reset your password\r\n"
+                    f"From: {settings.smtp_from}\r\nTo: {user.email}\r\n\r\n"
+                    f"Reset your Latch password (valid 30 minutes, single use):\n{link}\n"
+                )
+                try:
+                    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+                        if settings.smtp_use_tls:
+                            smtp.starttls()
+                        if settings.smtp_username:
+                            smtp.login(settings.smtp_username, settings.smtp_password or "")
+                        smtp.sendmail(settings.smtp_from, [user.email], message)
+                except Exception as exc:
+                    log_event(logger, 30, "password_reset_email_failed", error_class=type(exc).__name__)
+            else:
+                log_event(logger, 30, "password_reset_email_skipped_smtp_unconfigured")
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/password-reset/confirm")
+    def password_reset_confirm(body: PasswordResetConfirmIn, db: Session = Depends(get_db)):
+        row = db.get(PasswordReset, hash_secret(body.token))
+        if row is None or row.used_at is not None or row.expires_at <= datetime.now(UTC):
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired reset token")
+        user = db.get(User, row.user_id)
+        if user is None or not user.is_active:
+            raise _err(401, "UNAUTHENTICATED", "account unavailable")
+        row.used_at = datetime.now(UTC)
+        user.password_hash = hash_password(body.new_password)
+        sessions = list(
+            db.execute(
+                select(DbSession).where(DbSession.user_id == user.id, DbSession.revoked_at.is_(None))
+            ).scalars()
+        )
+        for s in sessions:
+            s.revoked_at = datetime.now(UTC)
         db.flush()
         return {"ok": True}
 
@@ -5277,16 +5618,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(503, "MFA_NOT_CONFIGURED", "set LATCH_TOTP_ENCRYPTION_KEY to enable MFA")
         if not totp_verify(decrypt_secret(totp_row.secret_encrypted), body.code):
             raise _err(401, "UNAUTHENTICATED", "invalid verification code")
-        db.delete(ticket_row)
+        ticket_flow = getattr(ticket_row, "flow", "browser") or "browser"
+        # Atomically consume the ticket: under concurrency exactly one
+        # verifier deletes the row; the other sees rowcount=0 and fails.
+        consumed = db.execute(delete(MfaTicket).where(MfaTicket.token_hash == ticket_row.token_hash))
+        if consumed.rowcount == 0:
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired MFA ticket")
         user = db.get(User, ticket_row.user_id)
         tenant = db.get(Tenant, user.tenant_id) if user else None
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        # Machine clients (X-Latch-Client: machine) receive the bearer token
-        # explicitly; browsers only ever get the HttpOnly cookie.
-        machine = request.headers.get("X-Latch-Client") == "machine"
-        return _auth_response(db, tenant, user, include_token=machine)
+        # Flow is bound to the ticket at issuance (captured above, before
+        # deletion), never reclassified by a caller-supplied header.
+        machine_header = request.headers.get("X-Latch-Client") == "machine"
+        if ticket_flow == "machine" and not machine_header:
+            raise _err(
+                403,
+                "FLOW_MISMATCH",
+                "this MFA ticket was issued to a machine client; send X-Latch-Client: machine",
+            )
+        include_token = ticket_flow == "machine" and machine_header
+        return _auth_response(db, tenant, user, include_token=include_token)
 
     # -- OIDC SSO -------------------------------------------------------------
     def _oidc_configured() -> bool:
@@ -6243,10 +6596,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted_runs": deleted, "retention_days": body.days}
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def prometheus_metrics(db: Session = Depends(get_db)):
+    def prometheus_metrics(request: Request, db: Session = Depends(get_db)):
         """Prometheus text exposition (aggregate counts only, no tenant data).
-        Configure your scraper to hit this path; restrict it at your proxy."""
+
+        Authenticated: either the configured metrics token
+        (``LATCH_METRICS_TOKEN`` as a Bearer credential) or any valid API
+        principal (session cookie, bearer token, or API key).
+        """
+        authorized = False
+        auth_header = request.headers.get("Authorization", "")
+        if settings.metrics_token and auth_header.lower().startswith("bearer "):
+            presented = auth_header[7:].strip()
+            import secrets as _secrets
+
+            authorized = _secrets.compare_digest(presented, settings.metrics_token)
+        if not authorized:
+            try:
+                principal(request, db)
+                authorized = True
+            except Exception:
+                authorized = False
+        if not authorized:
+            raise _err(401, "UNAUTHENTICATED", "metrics require authentication")
         data = engine.queue_counts(db, None)
+        counters = ratelimit.failure_counters()
         lines = [
             "# HELP latch_activities Activities by status",
             "# TYPE latch_activities gauge",
@@ -6266,6 +6639,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "# HELP latch_queue_retrying Activities scheduled for retry",
             "# TYPE latch_queue_retrying gauge",
             f"latch_queue_retrying {data['retrying']}",
+            "# HELP latch_rate_limiter_failures_total Rate limiter store failures by policy outcome",
+            "# TYPE latch_rate_limiter_failures_total counter",
+            f"latch_rate_limiter_failures_total {counters.get('failures_total', 0)}",
+            "# HELP latch_rate_limiter_failures_closed_total Auth requests rejected (limiter down)",
+            "# TYPE latch_rate_limiter_failures_closed_total counter",
+            f"latch_rate_limiter_failures_closed_total {counters.get('failures_closed_total', 0)}",
+            "# HELP latch_rate_limited_total Requests rejected by rate limiting",
+            "# TYPE latch_rate_limited_total counter",
+            f"latch_rate_limited_total {counters.get('limited_total', 0)}",
         ]
         return "\n".join(lines) + "\n"
 
@@ -6337,7 +6719,10 @@ def _print(data: Any, as_json: bool) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from latch import __version__
+
     parser = argparse.ArgumentParser(prog="latch", description="Latch durable workflow CLI")
+    parser.add_argument("--version", action="version", version=f"latch {__version__}")
     parser.add_argument("--base-url", default=os.environ.get("LATCH_URL", "http://localhost:8000"))
     parser.add_argument("--api-key", default=os.environ.get("LATCH_API_KEY"))
     parser.add_argument("--token", default=os.environ.get("LATCH_TOKEN"))
@@ -6579,6 +6964,7 @@ class Settings:
     smtp_use_tls: bool = field(
         default_factory=lambda: os.environ.get("LATCH_SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
     )
+    metrics_token: str | None = field(default_factory=lambda: os.environ.get("LATCH_METRICS_TOKEN") or None)
 
     def as_public_dict(self) -> dict:
         return {
@@ -8721,13 +9107,24 @@ def safe_request(
     allow_private: bool = False,
     ssl_context: ssl.SSLContext | None = None,
     max_response_bytes: int = 65_536,
+    max_header_bytes: int = 65_536,
+    deadline_seconds: float = 30.0,
     _getaddrinfo=socket.getaddrinfo,
 ) -> SafeResponse:
     """Send one HTTP request to a validated, pinned destination IP.
 
+    A single monotonic deadline covers DNS, connect, TLS, write, and read;
+    ``timeout`` bounds each individual blocking operation within it.
+    Redirects are never followed. Response bodies are truncated at
+    ``max_response_bytes`` and header blocks larger than
+    ``max_header_bytes`` are rejected.
+
     Raises ValueError when the destination is blocked by policy; raises
-    OSError/ssl errors on connection failures. Never follows redirects.
+    OSError/ssl errors on connection failures.
     """
+    import time as _time
+
+    deadline = _time.monotonic() + deadline_seconds
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
@@ -8767,25 +9164,43 @@ def safe_request(
     )
     payload = head.encode() + (body or b"")
 
+    def _remaining() -> float:
+        left = deadline - _time.monotonic()
+        if left <= 0:
+            raise TimeoutError("outbound request deadline exceeded")
+        return min(timeout, left)
+
     last_exc: Exception | None = None
     for ip_str in candidates:
         family = socket.AF_INET6 if ":" in ip_str else socket.AF_INET
         raw_sock = socket.socket(family, socket.SOCK_STREAM)
-        raw_sock.settimeout(timeout)
+        raw_sock.settimeout(_remaining())
         try:
             raw_sock.connect((ip_str, port))
             sock: socket.socket = raw_sock
             if scheme == "https":
                 context = ssl_context or ssl.create_default_context()
+                raw_sock.settimeout(_remaining())
                 sock = context.wrap_socket(raw_sock, server_hostname=host)
+            sock.settimeout(_remaining())
             sock.sendall(payload)
             response_bytes = b""
-            while len(response_bytes) <= max_response_bytes:
+            header_end = -1
+            while len(response_bytes) <= max_response_bytes + max_header_bytes:
+                if _time.monotonic() >= deadline:
+                    raise TimeoutError("outbound request deadline exceeded during body read")
+                sock.settimeout(_remaining())
                 chunk = sock.recv(8192)
                 if not chunk:
                     break
                 response_bytes += chunk
+                if header_end < 0:
+                    header_end = response_bytes.find(b"\r\n\r\n")
+                    if header_end > max_header_bytes:
+                        raise ValueError("response headers exceed size bound")
             sock.close()
+            if header_end < 0 and b"\r\n\r\n" not in response_bytes:
+                raise ValueError("response headers exceed size bound or missing")
             status_line = response_bytes.split(b"\r\n", 1)[0].decode("latin-1", "replace")
             parts = status_line.split()
             status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
@@ -9110,7 +9525,22 @@ class MfaTicket(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Bound at issuance: "browser" (cookie-only response) or "machine"
+    # (bearer token allowed). A ticket can never be reclassified by headers.
+    flow: Mapped[str] = mapped_column(String(16), nullable=False, default="browser", server_default="browser")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _ts()
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_resets"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _ts()
 
 
@@ -9442,6 +9872,170 @@ def verify_id_token(
     return claims
 ```
 
+## src/latch/ratelimit.py
+
+```py
+"""Rate limiting with an explicit failure policy.
+
+PostgreSQL is authoritative (shared across replicas). Failure policy:
+
+- **Authentication-sensitive paths** (login, token issuance, MFA verify,
+  password reset/change, bootstrap): **fail closed** — when the limiter
+  store is unavailable the request is rejected with
+  ``rate_limit_unavailable`` so an outage cannot become an unlimited
+  credential-guessing window.
+- **All other paths**: fail open (availability wins; the primary handlers
+  will fail on their own if the database is down).
+
+Failures are classified (connection / pool / timeout / deadlock / other),
+counted in process counters exported via ``/metrics``, and logged
+structured — never with credentials or raw connection strings.
+
+The ``memory`` backend is a single-process fallback for local development
+only; production startup refuses it (see `api.create_app`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from collections import defaultdict, deque
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from sqlalchemy import text
+
+from latch.observability import get_logger, log_event
+
+logger = get_logger("ratelimit")
+
+AUTH_SENSITIVE_PREFIXES = (
+    "/api/v1/auth/login",
+    "/api/v1/auth/token",
+    "/api/v1/auth/bootstrap",
+    "/api/v1/auth/mfa/verify",
+    "/api/v1/auth/mfa/setup",
+    "/api/v1/auth/mfa/confirm",
+    "/api/v1/auth/mfa/disable",
+    "/api/v1/auth/change-password",
+    "/api/v1/auth/password-reset",
+)
+
+CheckResult = Literal["allow", "limited", "unavailable"]
+
+_counters: dict[str, int] = defaultdict(int)
+_memory_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def failure_counters() -> dict[str, int]:
+    return dict(_counters)
+
+
+def _classify(exc: BaseException) -> str:
+    name = type(exc).__name__
+    text = f"{name} {exc}".lower()
+    if "deadlock" in text:
+        return "deadlock"
+    if "timeout" in text or "timed out" in text or "canceling statement" in text:
+        return "timeout"
+    if "pool" in text or "too many connections" in text or "remaining connection slots" in text:
+        return "pool_exhausted"
+    if any(
+        k in text
+        for k in ("connect", "connection refused", "operational", "could not connect", "server closed")
+    ):
+        return "connection"
+    return "unexpected"
+
+
+def is_auth_sensitive(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in AUTH_SENSITIVE_PREFIXES)
+
+
+def _resolve_session(session_factory):
+    """Accept either a sessionmaker or a factory returning one (or a Session)."""
+    from sqlalchemy.orm import Session
+
+    produced = session_factory()
+    if isinstance(produced, Session):
+        return produced
+    return produced()
+
+
+def _db_increment(session_factory, bucket_key: str, limit: int) -> bool:
+    """Atomically increment the fixed-window counter. Returns True if limited."""
+    session = _resolve_session(session_factory)
+    try:
+        window = datetime.now(UTC).replace(second=0, microsecond=0)
+        key = hashlib.sha256(bucket_key.encode()).hexdigest()[:32]
+        count = session.execute(
+            text(
+                "INSERT INTO rate_limit_buckets (bucket_key, window_start, count) "
+                "VALUES (:k, :w, 1) "
+                "ON CONFLICT (bucket_key, window_start) "
+                "DO UPDATE SET count = rate_limit_buckets.count + 1 "
+                "RETURNING count"
+            ),
+            {"k": key, "w": window},
+        ).scalar_one()
+        session.execute(
+            text("DELETE FROM rate_limit_buckets WHERE window_start < :old"),
+            {"old": window - timedelta(hours=1)},
+        )
+        session.commit()
+        return int(count) > limit
+    finally:
+        session.close()
+
+
+def check(
+    *,
+    backend: str,
+    bucket_key: str,
+    path: str,
+    limit: int,
+    session_factory,
+) -> CheckResult:
+    """Return allow / limited / unavailable for one request."""
+    if path == "/health/live":
+        return "allow"  # liveness probes must never depend on the limiter store
+    if backend == "database":
+        try:
+            limited = _db_increment(session_factory, bucket_key, limit)
+        except Exception as exc:
+            kind = _classify(exc)
+            _counters["failures_total"] += 1
+            _counters[f"failures_{kind}_total"] += 1
+            sensitive = is_auth_sensitive(path)
+            if sensitive:
+                _counters["failures_closed_total"] += 1
+            log_event(
+                logger,
+                30,
+                "rate_limit_store_unavailable",
+                error_class=kind,
+                path=path,
+                auth_sensitive=sensitive,
+                policy="closed" if sensitive else "open",
+            )
+            return "unavailable" if sensitive else "allow"
+        if limited:
+            _counters["limited_total"] += 1
+            return "limited"
+        return "allow"
+
+    # memory backend (local development only; production refuses it)
+    bucket = _memory_buckets[bucket_key]
+    now = time.monotonic()
+    while bucket and now - bucket[0] > 60:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        _counters["limited_total"] += 1
+        return "limited"
+    bucket.append(now)
+    return "allow"
+```
+
 ## src/latch/schemas.py
 
 ```py
@@ -9581,6 +10175,16 @@ class NotificationIn(BaseModel):
 
 class SignalDeliverIn(BaseModel):
     payload: dict[str, Any] = {}
+
+
+class PasswordResetRequestIn(BaseModel):
+    tenant_slug: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=320)
+
+
+class PasswordResetConfirmIn(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
 
 
 # ---------------------------------------------------------------------------
@@ -10354,10 +10958,22 @@ if __name__ == "__main__":
 ```py
 """Python SDK for Latch."""
 
+from __future__ import annotations
+
+from importlib.metadata import PackageNotFoundError, version
+
 from latch_sdk.client import LatchClient, LatchError
 
-__all__ = ["LatchClient", "LatchError"]
-__version__ = "1.0.0"
+
+def _detect_version() -> str:
+    try:
+        return version("latch")
+    except PackageNotFoundError:  # pragma: no cover
+        return "0.0.0-dev"
+
+
+__version__ = _detect_version()
+__all__ = ["LatchClient", "LatchError", "__version__"]
 ```
 
 ## src/latch_sdk/client.py
@@ -10525,6 +11141,20 @@ class LatchClient:
 
     def mfa_disable(self, password: str) -> dict[str, Any]:
         return self._request("POST", "/api/v1/auth/mfa/disable", json={"password": password})
+
+    def request_password_reset(self, tenant_slug: str, email: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/password-reset/request",
+            json={"tenant_slug": tenant_slug, "email": email},
+        )
+
+    def confirm_password_reset(self, token: str, new_password: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/password-reset/confirm",
+            json={"token": token, "new_password": new_password},
+        )
 
     def logout(self) -> None:
         self._request("POST", "/api/v1/auth/logout")
@@ -11030,7 +11660,8 @@ async def _run_to_completion(client, token, workflow_id="wf"):
 
 
 def test_health_endpoints(client):
-    assert client.get("/health/live").json() == {"status": "ok"}
+    live = client.get("/health/live").json()
+    assert live["status"] == "ok" and live["version"]  # versioned liveness payload
     ready = client.get("/health/ready")
     assert ready.status_code == 200 and ready.json()["database"] == "ok"
 
@@ -11333,7 +11964,8 @@ async def test_signal_api_and_prometheus_metrics(client, tenant_a):
     done = client.get(f"/api/v1/runs/{run['id']}", headers=auth(token)).json()
     assert done["status"] == "COMPLETED"
 
-    metrics = client.get("/metrics")
+    assert client.get("/metrics").status_code == 401  # diagnostics require auth
+    metrics = client.get("/metrics", headers=auth(token))
     assert metrics.status_code == 200
     assert "latch_activities" in metrics.text
     assert 'latch_activities{status="COMPLETED"}' in metrics.text
@@ -11430,8 +12062,10 @@ def test_database_rate_limiting(client):
 
     app = create_app(Settings(rate_limit_per_minute=3, rate_limit_backend="database"))
     with TestClient(app) as limited_client:
-        statuses = [limited_client.get("/health/live").status_code for _ in range(4)]
-    assert statuses[:3] == [200, 200, 200]
+        # /health/live is limiter-exempt by design; probe a normal route.
+        assert limited_client.get("/health/live").status_code == 200
+        statuses = [limited_client.get("/api/v1/runs").status_code for _ in range(4)]
+    assert statuses[:3] == [401, 401, 401]
     assert statuses[3] == 429
 ```
 
@@ -13224,6 +13858,350 @@ async def test_approvals_inbox_flow(client, tenant_a, tenant_b):
     assert client.get("/api/v1/signals/pending", headers=auth(token_a)).json()["total"] == 0
 ```
 
+## tests/integration/test_mfa_flow.py
+
+```py
+"""MFA flow binding (browser vs machine tickets) + password reset flow."""
+
+from __future__ import annotations
+
+import re
+import time
+
+from latch.totp import totp_at
+from tests.conftest import auth
+
+
+def _enable_mfa(client, token, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("LATCH_TOTP_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    setup = client.post("/api/v1/auth/mfa/setup", headers=auth(token))
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    confirm = client.post(
+        "/api/v1/auth/mfa/confirm", headers=auth(token), json={"code": totp_at(secret, time.time())}
+    )
+    assert confirm.status_code == 200, confirm.text
+    return secret
+
+
+def _code(secret: str) -> str:
+    return totp_at(secret, time.time())
+
+
+def test_browser_ticket_cannot_be_reclassified_as_machine(client, tenant_a, monkeypatch):
+    _, _, token = tenant_a
+    secret = _enable_mfa(client, token, monkeypatch)
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert login.json()["mfa_required"] is True
+    ticket = login.json()["mfa_ticket"]
+
+    # Even WITH the machine header, a browser-issued ticket yields cookie-only.
+    verify = client.post(
+        "/api/v1/auth/mfa/verify",
+        json={"ticket": ticket, "code": _code(secret)},
+        headers={"X-Latch-Client": "machine"},
+    )
+    assert verify.status_code == 200, verify.text
+    assert "access_token" not in verify.json()
+
+
+def test_machine_ticket_requires_machine_header_and_yields_token(client, tenant_a, monkeypatch):
+    _, _, token = tenant_a
+    secret = _enable_mfa(client, token, monkeypatch)
+
+    login = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert login.json()["mfa_required"] is True
+    ticket = login.json()["mfa_ticket"]
+
+    wrong_flow = client.post("/api/v1/auth/mfa/verify", json={"ticket": ticket, "code": _code(secret)})
+    assert wrong_flow.status_code == 403
+    assert wrong_flow.json()["error"]["code"] == "FLOW_MISMATCH"
+
+    # Ticket survived the mismatched attempt (rolled back) and works correctly.
+    ok = client.post(
+        "/api/v1/auth/mfa/verify",
+        json={"ticket": ticket, "code": _code(secret)},
+        headers={"X-Latch-Client": "machine"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["access_token"]
+
+
+def test_mfa_ticket_single_use_under_concurrency(client, tenant_a, monkeypatch):
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from latch.api import create_app
+    from latch.config import Settings
+
+    _, _, token = tenant_a
+    secret = _enable_mfa(client, token, monkeypatch)
+
+    login = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    ticket = login.json()["mfa_ticket"]
+    code = _code(secret)
+    results: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def attempt():
+        with TestClient(create_app(Settings())) as c2:
+            barrier.wait()
+            r = c2.post(
+                "/api/v1/auth/mfa/verify",
+                json={"ticket": ticket, "code": code},
+                headers={"X-Latch-Client": "machine"},
+            )
+            results.append(r.status_code)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert sorted(results) == [200, 401]
+
+
+def test_password_reset_flow_end_to_end(client, tenant_a, monkeypatch):
+    _, _, old_token = tenant_a
+    captured: dict = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            captured["connect"] = (host, port)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def sendmail(self, frm, to, msg):
+            captured["msg"] = msg
+            captured["to"] = to
+
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+
+    # Dedicated app instance with SMTP enabled (settings are frozen at
+    # construction; the shared `client` fixture app has no SMTP host).
+    from fastapi.testclient import TestClient
+
+    from latch.api import create_app
+    from latch.config import Settings
+
+    smtp_client = TestClient(
+        create_app(
+            Settings(smtp_host="smtp.local", smtp_port=587, smtp_from="latch@acme.test", smtp_use_tls=False)
+        )
+    )
+    client = smtp_client
+
+    # Generic response for unknown accounts too (no enumeration).
+    unknown = client.post(
+        "/api/v1/auth/password-reset/request", json={"tenant_slug": "acme", "email": "ghost@acme.test"}
+    )
+    assert unknown.status_code == 200 and "msg" not in captured
+
+    resp = client.post(
+        "/api/v1/auth/password-reset/request", json={"tenant_slug": "acme", "email": "admin@acme.test"}
+    )
+    assert resp.status_code == 200 and resp.json() == {"ok": True}
+    assert "msg" in captured and captured["to"] == ["admin@acme.test"]
+    match = re.search(r"token=([A-Za-z0-9_-]+)", captured["msg"])
+    assert match, captured["msg"]
+    token = match.group(1)
+
+    bad = client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": "wrong-token", "new_password": "reset-password-9"},
+    )
+    assert bad.status_code == 401
+
+    done = client.post(
+        "/api/v1/auth/password-reset/confirm", json={"token": token, "new_password": "reset-password-9"}
+    )
+    assert done.status_code == 200
+
+    # Single-use: replaying the token fails.
+    replay = client.post(
+        "/api/v1/auth/password-reset/confirm", json={"token": token, "new_password": "reset-password-10"}
+    )
+    assert replay.status_code == 401
+
+    # All old sessions revoked; old password dead; new password works.
+    assert client.get("/api/v1/me", headers=auth(old_token)).status_code == 401
+    old_login = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert old_login.status_code == 401
+    new_login = client.post(
+        "/api/v1/auth/token",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "reset-password-9"},
+    )
+    assert new_login.status_code == 200 and new_login.json()["access_token"]
+```
+
+## tests/integration/test_rate_limiting.py
+
+```py
+"""Rate limiter failure policy, health sanitization, production startup refusal."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from latch import ratelimit
+from latch.api import create_app
+from latch.config import Settings
+from tests.conftest import auth
+
+
+def test_auth_fail_closed_when_limiter_down(client, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("connection to secret-db-host exploded")
+
+    monkeypatch.setattr(ratelimit, "_db_increment", boom)
+    resp = client.post(
+        "/api/v1/auth/login",
+        json={"tenant_slug": "acme", "email": "admin@acme.test", "password": "correct-horse-1"},
+    )
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["error"]["code"] == "RATE_LIMIT_UNAVAILABLE"
+    assert "secret-db-host" not in resp.text  # no internals leaked
+
+    # Non-sensitive routes fail open (handler still runs and answers 401).
+    runs = client.get("/api/v1/runs")
+    assert runs.status_code == 401
+    # Liveness never depends on the limiter store.
+    assert client.get("/health/live").status_code == 200
+
+
+def test_shared_limit_across_two_instances(tenant_a):
+    settings = Settings(rate_limit_per_minute=3, rate_limit_backend="database")
+    payload = {"tenant_slug": "acme", "email": "admin@acme.test", "password": "wrong-password"}
+    with TestClient(create_app(settings)) as app1, TestClient(create_app(settings)) as app2:
+        statuses = [
+            app1.post("/api/v1/auth/login", json=payload).status_code,
+            app1.post("/api/v1/auth/login", json=payload).status_code,
+            app2.post("/api/v1/auth/login", json=payload).status_code,
+            app2.post("/api/v1/auth/login", json=payload).status_code,
+        ]
+    assert statuses == [401, 401, 401, 429]
+
+
+def test_concurrent_increments_are_exact():
+    import threading
+
+    from latch.db import get_session_factory
+    from tests.conftest import TEST_URL  # noqa: F401  (env already points at test DB)
+
+    results: list[str] = []
+    barrier = threading.Barrier(16)
+
+    def worker():
+        barrier.wait()
+        results.append(
+            ratelimit.check(
+                backend="database",
+                bucket_key="concurrency-check",
+                path="/api/v1/runs",
+                limit=10,
+                session_factory=get_session_factory(),
+            )
+        )
+
+    threads = [threading.Thread(target=worker) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert results.count("allow") == 10
+    assert results.count("limited") == 6
+
+
+def test_health_ready_does_not_leak_internals(client, monkeypatch):
+    # The DB engine is a process-wide singleton in tests, so simulate the
+    # outage at the api module's session-factory seam instead of via DSN.
+    def broken_factory():
+        raise RuntimeError("could not connect to secret-db-host:5432")
+
+    monkeypatch.setattr("latch.api.get_session_factory", broken_factory)
+    resp = client.get("/health/ready")
+    assert resp.status_code == 503
+    assert resp.json() == {"status": "not_ready", "database": "error"}
+    assert "secret-db-host" not in resp.text
+    assert "detail" not in resp.json()
+
+
+def test_production_refuses_unsafe_config():
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(
+            Settings(environment="production", cookie_secure=False, cors_origins=("https://app.example.com",))
+        )
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(
+            Settings(
+                environment="production",
+                cookie_secure=True,
+                cors_origins=("https://app.example.com",),
+                rate_limit_backend="memory",
+            )
+        )
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(Settings(environment="production", cookie_secure=True, cors_origins=("*",)))
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(
+            Settings(
+                environment="production",
+                cookie_secure=True,
+                cors_origins=("https://app.example.com",),
+                session_ttl_days=90,
+            )
+        )
+    # Valid production config constructs fine.
+    app = create_app(
+        Settings(environment="production", cookie_secure=True, cors_origins=("https://app.example.com",))
+    )
+    assert app is not None
+
+
+def test_metrics_requires_auth(client, tenant_a):
+    assert client.get("/metrics").status_code == 401
+    _, _, token = tenant_a
+    ok = client.get("/metrics", headers=auth(token))
+    assert ok.status_code == 200
+    assert "latch_rate_limiter_failures_total" in ok.text
+
+
+def test_metrics_token_bearer():
+    settings = Settings(metrics_token="scrape-secret")
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/metrics").status_code == 401
+        assert c.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert c.get("/metrics", headers={"Authorization": "Bearer scrape-secret"}).status_code == 200
+```
+
 ## tests/integration/test_sdk_contract.py
 
 ```py
@@ -13699,6 +14677,85 @@ def test_safe_request_resolves_once_and_connects_to_validated_ip():
         server.shutdown()
 
 
+def test_safe_request_enforces_overall_deadline_on_slow_body():
+    import time
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(10):
+                    self.wfile.write(b"x" * 1024)
+                    self.wfile.flush()
+                    time.sleep(0.6)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = _serve(SlowHandler)
+    port = server.server_address[1]
+    try:
+        start = time.monotonic()
+        with pytest.raises((TimeoutError, OSError)):
+            safe_request(
+                "GET",
+                f"http://127.0.0.1:{port}/slow",
+                timeout=5,
+                deadline_seconds=1.2,
+                allow_private=True,
+            )
+        assert time.monotonic() - start < 3.0  # deadline held, not the 6s trickle
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_bounds_response_body():
+    class BigHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            payload = b"x" * 300_000
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = _serve(BigHandler)
+    port = server.server_address[1]
+    try:
+        resp = safe_request("GET", f"http://127.0.0.1:{port}/big", timeout=10, allow_private=True)
+        assert resp.status == 200
+        assert len(resp.body) <= 65_536
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_rejects_oversized_headers():
+    class BigHeaderHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("X-Pad", "a" * 80_000)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    server = _serve(BigHeaderHandler)
+    port = server.server_address[1]
+    try:
+        with pytest.raises((ValueError, OSError)):
+            safe_request("GET", f"http://127.0.0.1:{port}/h", timeout=10, allow_private=True)
+    finally:
+        server.shutdown()
+
+
 def test_safe_request_never_follows_redirects():
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -13920,6 +14977,36 @@ async def test_carrier_shipment():
     )
     out = await client.create_shipment(order_id="1001", parcel_id="P-1")
     assert out == {"tracking_code": "TRK-1", "carrier": "UPS"}
+```
+
+## tests/unit/test_versions.py
+
+```py
+"""Version metadata must agree everywhere (single source: pyproject)."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_versions_agree_everywhere():
+    pyproject_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    ts_version = json.loads((ROOT / "sdk" / "typescript" / "package.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+
+    from latch import __version__ as latch_version
+    from latch_sdk import __version__ as sdk_version
+
+    assert latch_version == pyproject_version
+    assert sdk_version == pyproject_version
+    assert ts_version == pyproject_version
 ```
 
 ## THREAT_MODEL.md
@@ -14222,6 +15309,16 @@ export const api = {
   mfaDisable: (password: string) => request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password }),
   mfaVerify: (ticket: string, code: string) =>
     request<AuthResponse>("POST", "/api/v1/auth/mfa/verify", { ticket, code }),
+  requestPasswordReset: (tenantSlug: string, email: string) =>
+    request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/request", {
+      tenant_slug: tenantSlug,
+      email,
+    }),
+  confirmPasswordReset: (token: string, newPassword: string) =>
+    request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/confirm", {
+      token,
+      new_password: newPassword,
+    }),
 
   pendingSignals: (limit = 50, offset = 0) =>
     request<Paged<import("./types").Activity>>("GET", `/api/v1/signals/pending?limit=${limit}&offset=${offset}`),
@@ -14252,6 +15349,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout, Spinner } from "./components";
 import LoginPage from "./pages/Login";
+import ResetPasswordPage from "./pages/ResetPassword";
 import OverviewPage from "./pages/Overview";
 import DefinitionsPage from "./pages/Definitions";
 import RunsPage from "./pages/Runs";
@@ -14273,6 +15371,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         element={
           <RequireAuth>
@@ -16428,6 +17527,8 @@ export default function LoginPage() {
 
   const [mfaTicket, setMfaTicket] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState("");
+  const [showReset, setShowReset] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
 
   useEffect(() => {
     api.oidcConfigured().then((c) => setOidcEnabled(c.enabled)).catch(() => setOidcEnabled(false));
@@ -16587,6 +17688,45 @@ export default function LoginPage() {
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create tenant & admin"}
           </button>
         </form>
+
+        {mode === "login" && !showReset && (
+          <p style={{ marginTop: 12, marginBottom: 0 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => { setShowReset(true); setError(null); }}
+            >
+              Forgot password?
+            </button>
+          </p>
+        )}
+        {mode === "login" && showReset && (
+          resetSent ? (
+            <p role="status" style={{ marginTop: 14 }}>
+              If an account exists for that tenant and email, a reset link is on its way.
+              Check your inbox (it expires in 30 minutes).
+            </p>
+          ) : (
+            <form
+              style={{ marginTop: 14 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                setError(null);
+                api.requestPasswordReset(tenantSlug, email)
+                  .then(() => setResetSent(true))
+                  .catch(() => setResetSent(true)); // generic response either way
+              }}
+            >
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Enter your tenant slug and email above, then request a reset link.
+                (Uses the Tenant slug / Email fields from the sign-in form.)
+              </p>
+              <button type="submit" className="btn btn-secondary btn-block">
+                Email me a reset link
+              </button>
+            </form>
+          )
+        )}
 
         {oidcEnabled && mode === "login" && (
           <div style={{ marginTop: 18 }}>
@@ -17137,6 +18277,88 @@ export default function PlatformPage() {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+```
+
+## web/src/pages/ResetPassword.tsx
+
+```tsx
+import { useEffect, useState, type FormEvent } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { api, ApiError } from "../api";
+import { Field } from "../components";
+import { IconLogo } from "../icons";
+
+export default function ResetPasswordPage() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [token] = useState(() => params.get("token") ?? "");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    // Scrub the one-time token from the address bar immediately.
+    if (token) window.history.replaceState({}, "", "/reset-password");
+  }, [token]);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (newPassword !== confirm) {
+      setError("New password and confirmation do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.confirmPasswordReset(token, newPassword);
+      setDone(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? `${err.message} (${err.code})` : "Reset failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="login-wrap">
+      <div className="login-card">
+        <div className="brand" style={{ padding: 0, marginBottom: 6 }}>
+          <IconLogo size={26} />
+          <span className="brand-name">Latch</span>
+        </div>
+        {done ? (
+          <>
+            <h1>Password updated</h1>
+            <p className="muted">Your password has been reset and all other sessions were signed out.</p>
+            <button type="button" className="btn btn-block" onClick={() => navigate("/login")}>
+              Back to sign in
+            </button>
+          </>
+        ) : (
+          <>
+            <h1>Reset your password</h1>
+            <p className="muted">Choose a new password for your account.</p>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            {!token && <p className="form-error" role="alert">This link is missing its reset token. Request a new one from the sign-in page.</p>}
+            <form onSubmit={submit}>
+              <Field label="New password">
+                <input required type="password" minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
+              </Field>
+              <Field label="Confirm new password">
+                <input required type="password" minLength={8} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
+              </Field>
+              <button type="submit" className="btn btn-block" disabled={busy || !token}>
+                {busy ? "Resetting…" : "Set new password"}
+              </button>
+            </form>
+          </>
+        )}
+      </div>
     </div>
   );
 }

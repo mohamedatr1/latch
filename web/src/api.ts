@@ -173,6 +173,16 @@ export const api = {
   mfaDisable: (password: string) => request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password }),
   mfaVerify: (ticket: string, code: string) =>
     request<AuthResponse>("POST", "/api/v1/auth/mfa/verify", { ticket, code }),
+  requestPasswordReset: (tenantSlug: string, email: string) =>
+    request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/request", {
+      tenant_slug: tenantSlug,
+      email,
+    }),
+  confirmPasswordReset: (token: string, newPassword: string) =>
+    request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/confirm", {
+      token,
+      new_password: newPassword,
+    }),
 
   pendingSignals: (limit = 50, offset = 0) =>
     request<Paged<import("./types").Activity>>("GET", `/api/v1/signals/pending?limit=${limit}&offset=${offset}`),

@@ -161,6 +161,20 @@ class LatchClient:
     def mfa_disable(self, password: str) -> dict[str, Any]:
         return self._request("POST", "/api/v1/auth/mfa/disable", json={"password": password})
 
+    def request_password_reset(self, tenant_slug: str, email: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/password-reset/request",
+            json={"tenant_slug": tenant_slug, "email": email},
+        )
+
+    def confirm_password_reset(self, token: str, new_password: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/auth/password-reset/confirm",
+            json={"token": token, "new_password": new_password},
+        )
+
     def logout(self) -> None:
         self._request("POST", "/api/v1/auth/logout")
 

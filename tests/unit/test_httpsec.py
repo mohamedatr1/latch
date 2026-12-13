@@ -81,6 +81,85 @@ def test_safe_request_resolves_once_and_connects_to_validated_ip():
         server.shutdown()
 
 
+def test_safe_request_enforces_overall_deadline_on_slow_body():
+    import time
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(10):
+                    self.wfile.write(b"x" * 1024)
+                    self.wfile.flush()
+                    time.sleep(0.6)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = _serve(SlowHandler)
+    port = server.server_address[1]
+    try:
+        start = time.monotonic()
+        with pytest.raises((TimeoutError, OSError)):
+            safe_request(
+                "GET",
+                f"http://127.0.0.1:{port}/slow",
+                timeout=5,
+                deadline_seconds=1.2,
+                allow_private=True,
+            )
+        assert time.monotonic() - start < 3.0  # deadline held, not the 6s trickle
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_bounds_response_body():
+    class BigHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            payload = b"x" * 300_000
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = _serve(BigHandler)
+    port = server.server_address[1]
+    try:
+        resp = safe_request("GET", f"http://127.0.0.1:{port}/big", timeout=10, allow_private=True)
+        assert resp.status == 200
+        assert len(resp.body) <= 65_536
+    finally:
+        server.shutdown()
+
+
+def test_safe_request_rejects_oversized_headers():
+    class BigHeaderHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("X-Pad", "a" * 80_000)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    server = _serve(BigHeaderHandler)
+    port = server.server_address[1]
+    try:
+        with pytest.raises((ValueError, OSError)):
+            safe_request("GET", f"http://127.0.0.1:{port}/h", timeout=10, allow_private=True)
+    finally:
+        server.shutdown()
+
+
 def test_safe_request_never_follows_redirects():
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

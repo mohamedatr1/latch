@@ -109,8 +109,11 @@ via your platform's secret manager. The database password lives only inside
 
 - TLS must be terminated at your reverse proxy in production; Latch serves
   plain HTTP itself and never trusts `X-Forwarded-*` headers.
-- Rate limiting fails open if the limiter table is unreachable (logged);
-  keep PostgreSQL highly available and also enforce limits at the edge.
+- Rate limiting **fails closed for authentication-sensitive operations**
+  (login, token issuance, MFA, password reset/change, bootstrap): if the
+  limiter store is unavailable they return 503 instead of proceeding
+  uncounted; other routes fail open (logged + counted). Keep PostgreSQL
+  highly available and also enforce limits at the edge.
 - Bearer tokens (API keys / token-endpoint sessions) must be protected in
   transit (TLS) and at rest by clients; XSS in a *different* origin cannot
   read the HttpOnly cookie, but remains a reason to keep the UI patched.

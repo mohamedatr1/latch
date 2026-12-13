@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import secrets
-import time
 import uuid
-from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,10 +12,11 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from latch import ratelimit
 from latch.cron import CronSchedule
 from latch.httpsec import url_block_reason
 
@@ -45,6 +43,7 @@ from latch.models import (
     NotificationChannel,
     OidcState,
     OutboxEvent,
+    PasswordReset,
     Schedule,
     Tenant,
     User,
@@ -74,6 +73,8 @@ from latch.schemas import (
     MfaDisableIn,
     MfaVerifyIn,
     NotificationIn,
+    PasswordResetConfirmIn,
+    PasswordResetRequestIn,
     PlatformPatchIn,
     PlatformTenantIn,
     QuotasIn,
@@ -148,6 +149,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             problems.append(f"cookie SameSite must be lax/strict (got {settings.cookie_samesite!r})")
         if settings.oidc_issuer_url and not settings.oidc_issuer_url.startswith("https://"):
             problems.append("OIDC issuer must use HTTPS in production")
+        if settings.rate_limit_backend != "database":
+            problems.append(
+                "rate limiting must use the database backend in production (memory is single-process)"
+            )
+        if not (1 <= settings.session_ttl_days <= 30):
+            problems.append(f"session TTL must be 1..30 days in production (got {settings.session_ttl_days})")
         if problems:
             raise RuntimeError(
                 "refusing to start with unsafe production configuration: " + "; ".join(problems)
@@ -156,10 +163,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log_event(logger, 30, "config.production_mfa_not_configured")
         if settings.webhook_url and not settings.webhook_secret:
             log_event(logger, 30, "config.production_webhook_unsigned")
-    app = FastAPI(title="Latch", version="1.0.0", description="Durable workflow execution engine")
+    from latch import __version__ as _version
+
+    app = FastAPI(title="Latch", version=_version, description="Durable workflow execution engine")
     app.state.settings = settings
-    buckets: dict[str, deque[float]] = defaultdict(deque)
-    app.state.rate_buckets = buckets
 
     app.add_middleware(
         CORSMiddleware,
@@ -176,53 +183,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # -- middleware ------------------------------------------------------
-    def _db_rate_limited(bucket_key: str) -> bool:
-        """Atomic fixed-window counter in PostgreSQL (multi-instance safe)."""
-        session = get_session_factory()()
-        try:
-            window = datetime.now(UTC).replace(second=0, microsecond=0)
-            key = hashlib.sha256(bucket_key.encode()).hexdigest()[:32]
-            count = session.execute(
-                text(
-                    "INSERT INTO rate_limit_buckets (bucket_key, window_start, count) "
-                    "VALUES (:k, :w, 1) "
-                    "ON CONFLICT (bucket_key, window_start) "
-                    "DO UPDATE SET count = rate_limit_buckets.count + 1 "
-                    "RETURNING count"
-                ),
-                {"k": key, "w": window},
-            ).scalar_one()
-            session.execute(
-                text("DELETE FROM rate_limit_buckets WHERE window_start < :old"),
-                {"old": window - timedelta(hours=1)},
-            )
-            session.commit()
-            return int(count) > settings.rate_limit_per_minute
-        except Exception as exc:  # fail open: limiter outage must not take the API down
-            session.rollback()
-            log_event(logger, 30, "rate_limit_db_failed", error=str(exc))
-            return False
-        finally:
-            session.close()
-
     @app.middleware("http")
     async def observe(request: Request, call_next):
         cid = request.headers.get("X-Correlation-ID") or new_correlation_id()
         correlation_id_var.set(cid)
-        # Per-IP fixed-window rate limit. Default backend is the database
-        # (shared across API replicas); "memory" keeps the old in-process mode.
+        # Per-IP fixed-window rate limiting via latch.ratelimit. Auth-sensitive
+        # paths fail CLOSED (503) when the limiter store is unavailable;
+        # other paths fail open. See latch/ratelimit.py for the full policy.
         bucket_key = request.client.host if request.client else "unknown"
-        limit = settings.rate_limit_per_minute
-        if settings.rate_limit_backend == "database":
-            limited = await asyncio.to_thread(_db_rate_limited, bucket_key)
-        else:
-            bucket = app.state.rate_buckets[bucket_key]
-            now = time.monotonic()
-            while bucket and now - bucket[0] > 60:
-                bucket.popleft()
-            limited = len(bucket) >= limit
-            bucket.append(now)
-        if limited:
+        check_result = await asyncio.to_thread(
+            ratelimit.check,
+            backend=settings.rate_limit_backend,
+            bucket_key=bucket_key,
+            path=request.url.path,
+            limit=settings.rate_limit_per_minute,
+            session_factory=get_session_factory,
+        )
+        if check_result == "unavailable":
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "RATE_LIMIT_UNAVAILABLE",
+                        "message": "authentication temporarily unavailable; retry shortly",
+                        "details": None,
+                        "correlation_id": cid,
+                    }
+                },
+            )
+            resp.headers["X-Correlation-ID"] = cid
+            return resp
+        if check_result == "limited":
             resp = JSONResponse(
                 status_code=429,
                 content={
@@ -465,7 +456,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resp = JSONResponse(payload, status_code=status_code)
         return _set_session_cookies(resp, token)
 
-    def _password_login(db: Session, tenant_slug: str, email: str, password: str):
+    def _password_login(db: Session, tenant_slug: str, email: str, password: str, flow: str = "browser"):
         """Shared credential check for browser login and the token endpoint.
 
         Returns ("ok", (tenant, user)) or ("mfa", ticket). Raises ApiError
@@ -489,6 +480,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 MfaTicket(
                     token_hash=hash_secret(ticket),
                     user_id=user.id,
+                    flow=flow,
                     expires_at=datetime.now(UTC) + timedelta(minutes=5),
                 )
             )
@@ -528,7 +520,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # -- health ---------------------------------------------------------------
     @app.get("/health/live")
     def live():
-        return {"status": "ok"}
+        from latch import __version__ as _v
+
+        return {"status": "ok", "version": _v}
 
     @app.get("/health/ready")
     def ready():
@@ -540,9 +534,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session.close()
             return {"status": "ok", "database": "ok"}
         except Exception as exc:
-            return JSONResponse(
-                status_code=503, content={"status": "not_ready", "database": "error", "detail": str(exc)}
-            )
+            # Controlled response: never leak DSNs/hosts/SQL/internal paths.
+            log_event(logger, 30, "health.ready_failed", error_class=type(exc).__name__)
+            return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
 
     # -- auth -------------------------------------------------------------------
     @app.post("/api/v1/auth/bootstrap", status_code=201)
@@ -587,7 +581,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         instead call /auth/mfa/verify with header to receive the token:
         see `include_token` handling in mfa_verify via `X-Latch-Client: machine`).
         """
-        kind, value = _password_login(db, body.tenant_slug, body.email, body.password)
+        kind, value = _password_login(db, body.tenant_slug, body.email, body.password, flow="machine")
         if kind == "mfa":
             return {"mfa_required": True, "mfa_ticket": value}
         tenant, user = value
@@ -626,6 +620,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         for row in others:
             row.revoked_at = datetime.now(UTC)
+        db.flush()
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/password-reset/request")
+    def password_reset_request(body: PasswordResetRequestIn, db: Session = Depends(get_db)):
+        """Request a reset email. Always returns the same generic success
+        shape (no account enumeration). The token is emailed only when SMTP
+        is configured; the response never contains the token."""
+        tenant = db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug)).scalar_one_or_none()
+        user = None
+        if tenant is not None and tenant.suspended_at is None:
+            user = db.execute(
+                select(User).where(
+                    User.tenant_id == tenant.id, User.email == body.email, User.is_active.is_(True)
+                )
+            ).scalar_one_or_none()
+        if user is not None:
+            token = secrets.token_urlsafe(32)
+            db.execute(
+                delete(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None))
+            )
+            db.add(
+                PasswordReset(
+                    token_hash=hash_secret(token),
+                    user_id=user.id,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=30),
+                )
+            )
+            db.flush()
+            if settings.smtp_host:
+                import smtplib
+
+                link = f"{settings.frontend_url}/reset-password?token={token}"
+                message = (
+                    f"Subject: [Latch] Reset your password\r\n"
+                    f"From: {settings.smtp_from}\r\nTo: {user.email}\r\n\r\n"
+                    f"Reset your Latch password (valid 30 minutes, single use):\n{link}\n"
+                )
+                try:
+                    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+                        if settings.smtp_use_tls:
+                            smtp.starttls()
+                        if settings.smtp_username:
+                            smtp.login(settings.smtp_username, settings.smtp_password or "")
+                        smtp.sendmail(settings.smtp_from, [user.email], message)
+                except Exception as exc:
+                    log_event(logger, 30, "password_reset_email_failed", error_class=type(exc).__name__)
+            else:
+                log_event(logger, 30, "password_reset_email_skipped_smtp_unconfigured")
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/password-reset/confirm")
+    def password_reset_confirm(body: PasswordResetConfirmIn, db: Session = Depends(get_db)):
+        row = db.get(PasswordReset, hash_secret(body.token))
+        if row is None or row.used_at is not None or row.expires_at <= datetime.now(UTC):
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired reset token")
+        user = db.get(User, row.user_id)
+        if user is None or not user.is_active:
+            raise _err(401, "UNAUTHENTICATED", "account unavailable")
+        row.used_at = datetime.now(UTC)
+        user.password_hash = hash_password(body.new_password)
+        sessions = list(
+            db.execute(
+                select(DbSession).where(DbSession.user_id == user.id, DbSession.revoked_at.is_(None))
+            ).scalars()
+        )
+        for s in sessions:
+            s.revoked_at = datetime.now(UTC)
         db.flush()
         return {"ok": True}
 
@@ -701,16 +763,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _err(503, "MFA_NOT_CONFIGURED", "set LATCH_TOTP_ENCRYPTION_KEY to enable MFA")
         if not totp_verify(decrypt_secret(totp_row.secret_encrypted), body.code):
             raise _err(401, "UNAUTHENTICATED", "invalid verification code")
-        db.delete(ticket_row)
+        ticket_flow = getattr(ticket_row, "flow", "browser") or "browser"
+        # Atomically consume the ticket: under concurrency exactly one
+        # verifier deletes the row; the other sees rowcount=0 and fails.
+        consumed = db.execute(delete(MfaTicket).where(MfaTicket.token_hash == ticket_row.token_hash))
+        if consumed.rowcount == 0:
+            raise _err(401, "UNAUTHENTICATED", "invalid or expired MFA ticket")
         user = db.get(User, ticket_row.user_id)
         tenant = db.get(Tenant, user.tenant_id) if user else None
         if user is None or tenant is None or not user.is_active or tenant.suspended_at is not None:
             raise _err(401, "UNAUTHENTICATED", "account unavailable")
         db.flush()
-        # Machine clients (X-Latch-Client: machine) receive the bearer token
-        # explicitly; browsers only ever get the HttpOnly cookie.
-        machine = request.headers.get("X-Latch-Client") == "machine"
-        return _auth_response(db, tenant, user, include_token=machine)
+        # Flow is bound to the ticket at issuance (captured above, before
+        # deletion), never reclassified by a caller-supplied header.
+        machine_header = request.headers.get("X-Latch-Client") == "machine"
+        if ticket_flow == "machine" and not machine_header:
+            raise _err(
+                403,
+                "FLOW_MISMATCH",
+                "this MFA ticket was issued to a machine client; send X-Latch-Client: machine",
+            )
+        include_token = ticket_flow == "machine" and machine_header
+        return _auth_response(db, tenant, user, include_token=include_token)
 
     # -- OIDC SSO -------------------------------------------------------------
     def _oidc_configured() -> bool:
@@ -1667,10 +1741,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted_runs": deleted, "retention_days": body.days}
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def prometheus_metrics(db: Session = Depends(get_db)):
+    def prometheus_metrics(request: Request, db: Session = Depends(get_db)):
         """Prometheus text exposition (aggregate counts only, no tenant data).
-        Configure your scraper to hit this path; restrict it at your proxy."""
+
+        Authenticated: either the configured metrics token
+        (``LATCH_METRICS_TOKEN`` as a Bearer credential) or any valid API
+        principal (session cookie, bearer token, or API key).
+        """
+        authorized = False
+        auth_header = request.headers.get("Authorization", "")
+        if settings.metrics_token and auth_header.lower().startswith("bearer "):
+            presented = auth_header[7:].strip()
+            import secrets as _secrets
+
+            authorized = _secrets.compare_digest(presented, settings.metrics_token)
+        if not authorized:
+            try:
+                principal(request, db)
+                authorized = True
+            except Exception:
+                authorized = False
+        if not authorized:
+            raise _err(401, "UNAUTHENTICATED", "metrics require authentication")
         data = engine.queue_counts(db, None)
+        counters = ratelimit.failure_counters()
         lines = [
             "# HELP latch_activities Activities by status",
             "# TYPE latch_activities gauge",
@@ -1690,6 +1784,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "# HELP latch_queue_retrying Activities scheduled for retry",
             "# TYPE latch_queue_retrying gauge",
             f"latch_queue_retrying {data['retrying']}",
+            "# HELP latch_rate_limiter_failures_total Rate limiter store failures by policy outcome",
+            "# TYPE latch_rate_limiter_failures_total counter",
+            f"latch_rate_limiter_failures_total {counters.get('failures_total', 0)}",
+            "# HELP latch_rate_limiter_failures_closed_total Auth requests rejected (limiter down)",
+            "# TYPE latch_rate_limiter_failures_closed_total counter",
+            f"latch_rate_limiter_failures_closed_total {counters.get('failures_closed_total', 0)}",
+            "# HELP latch_rate_limited_total Requests rejected by rate limiting",
+            "# TYPE latch_rate_limited_total counter",
+            f"latch_rate_limited_total {counters.get('limited_total', 0)}",
         ]
         return "\n".join(lines) + "\n"
 

@@ -45,7 +45,10 @@ def _print(data: Any, as_json: bool) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from latch import __version__
+
     parser = argparse.ArgumentParser(prog="latch", description="Latch durable workflow CLI")
+    parser.add_argument("--version", action="version", version=f"latch {__version__}")
     parser.add_argument("--base-url", default=os.environ.get("LATCH_URL", "http://localhost:8000"))
     parser.add_argument("--api-key", default=os.environ.get("LATCH_API_KEY"))
     parser.add_argument("--token", default=os.environ.get("LATCH_TOKEN"))

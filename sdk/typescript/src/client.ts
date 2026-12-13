@@ -179,6 +179,18 @@ export class LatchClient {
   mfaDisable(password: string) {
     return this.request<{ ok: boolean; enabled: boolean }>("POST", "/api/v1/auth/mfa/disable", { password });
   }
+  requestPasswordReset(tenantSlug: string, email: string) {
+    return this.request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/request", {
+      tenant_slug: tenantSlug,
+      email,
+    });
+  }
+  confirmPasswordReset(token: string, newPassword: string) {
+    return this.request<{ ok: boolean }>("POST", "/api/v1/auth/password-reset/confirm", {
+      token,
+      new_password: newPassword,
+    });
+  }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");
   }
