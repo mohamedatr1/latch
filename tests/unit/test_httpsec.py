@@ -160,6 +160,49 @@ def test_safe_request_rejects_oversized_headers():
         server.shutdown()
 
 
+def test_dns_resolution_timeout_bounds_caller():
+    """A wedged resolver cannot suspend the caller past the deadline."""
+    import time
+
+    def stuck_gai(host, port, *args, **kwargs):
+        time.sleep(5)
+        return socket.getaddrinfo("127.0.0.1", port, *args, **kwargs)
+
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        safe_request(
+            "GET",
+            "http://slow-dns.example/hook",
+            timeout=5,
+            deadline_seconds=0.6,
+            allow_private=True,
+            _getaddrinfo=stuck_gai,
+        )
+    assert time.monotonic() - start < 2.5
+
+
+def test_allowlist_permits_only_listed_private_hosts():
+    # Exact allowlist entry (by IP literal) permits a loopback destination.
+    assert url_block_reason("http://127.0.0.1:9000/hook", allow_hosts=frozenset({"127.0.0.1"})) is None
+    # A different loopback destination without an entry stays blocked.
+    assert url_block_reason("http://127.0.0.1:9000/hook") is not None
+    # Hostname allowlist entry permits its private resolution; the port
+    # restriction is lifted only for allowlisted hosts.
+    assert (
+        url_block_reason(
+            "http://10.0.0.5:8080/hook", allow_private=False, allow_hosts=frozenset({"10.0.0.5"})
+        )
+        is None
+    )
+    # Metadata/link-local stay blocked even when allowlisted by IP.
+    assert (
+        url_block_reason(
+            "http://169.254.169.254/latest", allow_private=True, allow_hosts=frozenset({"169.254.169.254"})
+        )
+        is not None
+    )
+
+
 def test_safe_request_never_follows_redirects():
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

@@ -1235,6 +1235,7 @@ def _deliver_notifications(
     smtp_use_tls: bool,
     timeout_seconds: float,
     webhook_allow_private: bool = False,
+    webhook_allow_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Deliver one outbox event to the tenant's notification channels.
 
@@ -1267,6 +1268,7 @@ def _deliver_notifications(
                     headers=headers,
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if not (200 <= resp.status < 300):
                     raise RuntimeError(f"webhook HTTP {resp.status}")
@@ -1282,6 +1284,7 @@ def _deliver_notifications(
                     headers={"Content-Type": "application/json"},
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if not (200 <= resp.status < 300):
                     raise RuntimeError(f"slack HTTP {resp.status}")
@@ -1329,6 +1332,7 @@ def publish_outbox(
     smtp_from: str = "latch@localhost",
     smtp_use_tls: bool = True,
     webhook_allow_private: bool = False,
+    webhook_allow_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Deliver due outbox rows.
 
@@ -1372,6 +1376,7 @@ def publish_outbox(
             smtp_use_tls=smtp_use_tls,
             timeout_seconds=timeout_seconds,
             webhook_allow_private=webhook_allow_private,
+            webhook_allow_hosts=webhook_allow_hosts,
         )
 
     try:
@@ -1415,6 +1420,7 @@ def publish_outbox(
                     headers=headers,
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if 200 <= resp.status < 300:
                     row.status = "PUBLISHED"

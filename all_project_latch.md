@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-13 01:10 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-13 11:58 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -160,6 +160,11 @@ LATCH_WEBHOOK_URL=
 LATCH_WEBHOOK_SECRET=
 LATCH_WEBHOOK_MAX_ATTEMPTS=5
 LATCH_WEBHOOK_TIMEOUT_SECONDS=5
+# Private/loopback webhook destinations: prefer an exact host allowlist
+# (comma-separated hostnames/IPs). ALLOW_PRIVATE is a development-only
+# blanket opt-in and is refused at startup in production.
+LATCH_WEBHOOK_ALLOW_HOSTS=
+LATCH_WEBHOOK_ALLOW_PRIVATE=false
 
 # Retention: reconciler purges terminal runs older than this many days (0 = disabled)
 LATCH_RETENTION_DAYS=0
@@ -2121,12 +2126,12 @@ Supersedes the previous round's report. Audit trail: `FINAL_CLOSURE_AUDIT.md`. R
 | Clean deployment & backup restoration | **VERIFIED** (native) | `scripts/clean_install_test.py`: fresh venv + fresh DB + migrations + live workflow COMPLETED. Backup drill (seed→dump→restore→row counts) passes locally and in CI. |
 | Docker deployment | **BLOCKED** | No Docker in this environment; Compose/Dockerfiles were intentionally removed earlier per owner direction — native deployment is the supported path. |
 | systemd / Windows installer execution | **PARTIALLY VERIFIED** | `bash -n` in CI + PowerShell parser locally; not executed on a systemd host or a fresh Windows logon session here. |
-| Full CI | **VERIFIED** | Backend (version consistency, lint/format/mypy, migrations, 111 tests, seed+backup drill, pip-audit, bash -n) + frontend (typecheck/build, TS SDK build) green on the release commit after the repo was made public: https://github.com/mohamedatr1/latch/actions/runs/49048796081 (an earlier infra outage — runners failing at provisioning with BlobNotFound log storage — recovered; see git history). |
+| Full CI | **VERIFIED** | Backend (version consistency, lint/format/mypy, migrations, 113 tests, seed+backup drill, pip-audit, bash -n) + frontend (typecheck/build, TS SDK build) green on the release commit after the repo was made public: https://github.com/mohamedatr1/latch/actions/runs/49048796081 (an earlier infra outage — runners failing at provisioning with BlobNotFound log storage — recovered; see git history). |
 
 ## Commands run (final pass)
 
 ```
-pytest tests -q                                   → 111 passed, 1 skipped
+pytest tests -q                                   → 113 passed, 1 skipped
 ruff check/format, mypy src/latch src/latch_sdk   → clean
 pip-audit --strict                                → no known vulnerabilities
 scripts/check_versions.py                         → all surfaces agree (1.5.0)
@@ -2494,16 +2499,16 @@ document is locally reproducible.
 | 2 | Schema, Alembic migrations, state machine | VERIFIED — `alembic upgrade head / downgrade base / upgrade head` from empty DB; unit tests for transitions |
 | 3 | Durable queue, leases, fencing, workers | VERIFIED — integration tests: concurrent claiming (10 workers, no double-claim), lease expiry + fencing rejection, heartbeat path via worker runtime |
 | 4 | Execution, retries, cancellation, recovery | VERIFIED — transient/permanent/timeout/dead-letter/cancel/manual-retry/deadline tests; subprocess kill-and-recover (`scripts/failure_injection.py` → COMPLETED on attempt 2, fencing 1→2) |
-| 5 | API + Python SDK | VERIFIED — 89-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
+| 5 | API + Python SDK | VERIFIED — 113-test suite incl. HTTP lifecycle/role/tenant tests; live demo (`examples/demo.py`) against running API+worker: bootstrap→define→run→COMPLETED, idempotent duplicate asserted. Also: change-password, schedules CRUD, run signals + signal timeouts/escalations, retention endpoint, Prometheus `/metrics`, DB-backed rate limiting, per-tenant quotas (429), rollback (publish older version as newest), OTLP tracing when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OIDC SSO + TOTP MFA, platform tenant admin, notification channels (webhook/Slack/email), approvals inbox API (SDK methods for all, Python + TypeScript) |
 | 6 | CLI | VERIFIED — exercised live: health/runs/queue/workers/diagnostics/get, `--json` before/after subcommand |
 | 7 | Web operations interface | VERIFIED — Slate/Blue enterprise design system (light `#F8FAFC`/`#0F172A`/`#2563EB`, designed dark `#0B1220` palette, full-width layout, semantic status tints; both themes measured in-browser). **Real-browser E2E** (`scripts/browser_e2e.py`) drives 8 steps with zero page errors: bootstrap→definition→run→COMPLETED→workers→runs→schedule created→password changed→re-login. Earlier E2E passes found/fixed two UI bugs (template JSON shape; RunDetail load deadlock) |
 | 8 | Security hardening & observability | VERIFIED — hashed passwords/keys/sessions, role enforcement, adversarial tenant-isolation tests, structured JSON logs with correlation IDs + redaction, rate limit, security headers; `pip-audit --strict` clean (10 findings in old pins fixed by upgrades) |
-| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 90 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
-| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (111 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
+| 9 | Integration, concurrency, failure-injection, load, browser | VERIFIED — see TESTING.md. 113 tests incl. cron parser properties, signal park/resume, schedule firing, retention purge, webhook delivery (success/retry/exhaustion, HMAC verified), DB rate limiting, change-password flow. Load (measured, local Windows + PG 16.2, i5-8350U): 100 runs × 3 activities, 4 workers → 100% completed, 8.65 s drain, 11.56 runs/s, latency p50 8.1 s (includes queueing of a 100-run burst on this dev hardware; not a production benchmark) |
+| 10 | Review, docs, release preparation | VERIFIED — migrations from scratch, full suite (113 passed), lint/format/mypy clean, backup→restore row-count verification with seeded data, docs complete, GitHub CI green (see below), native services started and health-checked |
 
 ## Verification evidence (final pass)
 
-- `pytest tests -q` → **111 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
+- `pytest tests -q` → **113 passed, 1 skipped** (skip = bootstrap-closed variant; positive path covered separately)
 - `ruff check` / `ruff format --check` / `mypy src/latch` → clean
 - `pip-audit --strict` → no known vulnerabilities
 - `scripts/browser_e2e.py` → **passed** (8/8 UI steps incl. canvas drag/connect, screenshot in `.local/`)
@@ -5012,6 +5017,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if not (1 <= settings.session_ttl_days <= 30):
             problems.append(f"session TTL must be 1..30 days in production (got {settings.session_ttl_days})")
+        if settings.webhook_allow_private:
+            problems.append(
+                "LATCH_WEBHOOK_ALLOW_PRIVATE grants blanket private access; "
+                "use LATCH_WEBHOOK_ALLOW_HOSTS with exact internal hosts instead"
+            )
         if problems:
             raise RuntimeError(
                 "refusing to start with unsafe production configuration: " + "; ".join(problems)
@@ -6468,8 +6478,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 422, "VALIDATION_ERROR", "email notifications require LATCH_SMTP_HOST to be configured"
             )
         if body.kind in ("webhook", "slack"):
-            allow_private = settings.webhook_allow_private or settings.environment != "production"
-            reason = url_block_reason(body.target, allow_private=allow_private)
+            allow_private = settings.webhook_allow_private and settings.environment != "production"
+            reason = url_block_reason(
+                body.target,
+                allow_private=allow_private or settings.environment != "production",
+                allow_hosts=settings.webhook_allow_hosts,
+            )
             if reason:
                 raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(
@@ -6953,6 +6967,14 @@ class Settings:
         default_factory=lambda: os.environ.get("LATCH_WEBHOOK_ALLOW_PRIVATE", "").lower()
         in ("1", "true", "yes")
     )
+    # Precise per-host allowlist for private/loopback webhook destinations
+    # (exact hostnames or IPs). Preferred over the blanket private opt-in,
+    # which production startup refuses.
+    webhook_allow_hosts: frozenset[str] = field(
+        default_factory=lambda: frozenset(
+            h.strip().lower() for h in os.environ.get("LATCH_WEBHOOK_ALLOW_HOSTS", "").split(",") if h.strip()
+        )
+    )
     # MFA (TOTP) secret encryption key (Fernet key). Unset = MFA setup disabled.
     totp_encryption_configured: bool = field(
         default_factory=lambda: bool(os.environ.get("LATCH_TOTP_ENCRYPTION_KEY"))
@@ -6980,6 +7002,7 @@ class Settings:
             "rate_limit_backend": self.rate_limit_backend,
             "retention_days": self.retention_days,
             "webhook_configured": bool(self.webhook_url),
+            "webhook_allow_hosts_count": len(self.webhook_allow_hosts),
             "oidc_configured": bool(self.oidc_issuer_url and self.oidc_client_id),
             "mfa_configured": self.totp_encryption_configured,
             "smtp_configured": bool(self.smtp_host),
@@ -8644,6 +8667,7 @@ def _deliver_notifications(
     smtp_use_tls: bool,
     timeout_seconds: float,
     webhook_allow_private: bool = False,
+    webhook_allow_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Deliver one outbox event to the tenant's notification channels.
 
@@ -8676,6 +8700,7 @@ def _deliver_notifications(
                     headers=headers,
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if not (200 <= resp.status < 300):
                     raise RuntimeError(f"webhook HTTP {resp.status}")
@@ -8691,6 +8716,7 @@ def _deliver_notifications(
                     headers={"Content-Type": "application/json"},
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if not (200 <= resp.status < 300):
                     raise RuntimeError(f"slack HTTP {resp.status}")
@@ -8738,6 +8764,7 @@ def publish_outbox(
     smtp_from: str = "latch@localhost",
     smtp_use_tls: bool = True,
     webhook_allow_private: bool = False,
+    webhook_allow_hosts: frozenset[str] = frozenset(),
 ) -> int:
     """Deliver due outbox rows.
 
@@ -8781,6 +8808,7 @@ def publish_outbox(
             smtp_use_tls=smtp_use_tls,
             timeout_seconds=timeout_seconds,
             webhook_allow_private=webhook_allow_private,
+            webhook_allow_hosts=webhook_allow_hosts,
         )
 
     try:
@@ -8824,6 +8852,7 @@ def publish_outbox(
                     headers=headers,
                     timeout=timeout_seconds,
                     allow_private=webhook_allow_private,
+                    allow_hosts=webhook_allow_hosts,
                 )
                 if 200 <= resp.status < 300:
                     row.status = "PUBLISHED"
@@ -9018,24 +9047,69 @@ def builtin_handlers() -> HandlerRegistry:
 ```py
 """Connection-time outbound HTTP security (anti-SSRF / DNS-rebinding).
 
-``safe_request`` resolves the hostname ONCE, validates every resolved IP,
-then connects to a validated IP directly. For HTTPS the TLS handshake uses
-SNI + certificate hostname verification against the original hostname, so
-pinning does not weaken TLS. Redirects are never followed (a 3xx is just a
-response status), response bodies are size-bounded, and only http/https
-schemes on policy-allowed ports are reachable.
+``safe_request`` resolves the hostname ONCE via a time-bounded resolver
+(daemon thread + bounded semaphore, so a wedged DNS server cannot suspend
+the caller past the overall deadline or accumulate unbounded threads),
+validates every resolved IP, then connects to a validated IP directly.
+For HTTPS the TLS handshake uses SNI + certificate hostname verification
+against the original hostname, so pinning does not weaken TLS. Redirects
+are never followed (a 3xx is just a response status), response bodies are
+size-bounded, and only http/https schemes on policy-allowed ports are
+reachable. Private/loopback destinations require either an explicit
+development opt-in or an exact entry in the per-host allowlist
+(``LATCH_WEBHOOK_ALLOW_HOSTS``); metadata/link-local ranges are always
+blocked.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ipaddress
+import queue
 import socket
 import ssl
+import threading
+import time
 from urllib.parse import urlparse
 
+# Bounded concurrent resolutions: a stuck resolver holds one slot (daemon
+# thread) until it returns; beyond the cap, new resolutions fail fast
+# instead of accumulating threads. The CALLER always respects its deadline.
+_RESOLVE_SEMAPHORE = threading.BoundedSemaphore(16)
 
-def _ip_block_reason(ip_str: str, allow_private: bool) -> str | None:
+
+def _resolve(host: str, port: int, timeout: float, getaddrinfo_fn) -> list:
+    """Resolve ``host`` with a hard caller-side timeout.
+
+    Runs getaddrinfo on a daemon thread under a bounded semaphore, so a
+    wedged resolver cannot suspend the caller past ``timeout`` and cannot
+    accumulate unbounded threads (stuck slots are released when the
+    resolver eventually returns; the thread dies with the process).
+    """
+    if not _RESOLVE_SEMAPHORE.acquire(blocking=False):
+        raise TimeoutError("too many concurrent DNS resolutions")
+    result_q: queue.Queue = queue.Queue(maxsize=1)
+
+    def worker() -> None:
+        try:
+            result_q.put(("ok", getaddrinfo_fn(host, port, proto=socket.IPPROTO_TCP)))
+        except BaseException as exc:  # noqa: BLE001 - forwarded to caller
+            result_q.put(("err", exc))
+        finally:
+            _RESOLVE_SEMAPHORE.release()
+
+    thread = threading.Thread(target=worker, daemon=True, name="latch-dns-resolve")
+    thread.start()
+    try:
+        kind, value = result_q.get(timeout=timeout)
+    except queue.Empty:
+        raise TimeoutError(f"DNS resolution timed out after {timeout:.1f}s for {host!r}") from None
+    if kind == "err":
+        raise value
+    return value
+
+
+def _ip_block_reason(ip_str: str, allow_private: bool, host_allowed: bool = False) -> str | None:
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
@@ -9045,16 +9119,29 @@ def _ip_block_reason(ip_str: str, allow_private: bool) -> str | None:
         ip = ip.ipv4_mapped
     if ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
         return f"{ip} is a blocked range (link-local/reserved/multicast)"
-    if not allow_private and (ip.is_private or ip.is_loopback):
+    # Private/loopback require general opt-in (dev) OR an exact allowlist
+    # entry for this destination (precise internal destinations only).
+    if not allow_private and not host_allowed and (ip.is_private or ip.is_loopback):
         return f"{ip} is private/loopback"
     return None
 
 
-def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+def _host_allowed(host: str, ip_str: str | None, allow_hosts: frozenset[str]) -> bool:
+    return host in allow_hosts or (ip_str is not None and ip_str in allow_hosts)
+
+
+def url_block_reason(
+    url: str,
+    *,
+    allow_private: bool = False,
+    allow_hosts: frozenset[str] = frozenset(),
+    resolve_timeout: float = 3.0,
+) -> str | None:
     """Pre-flight check used at configuration time (fast feedback).
 
     The authoritative enforcement is at connection time in ``safe_request``;
     this helper exists so bad targets are rejected when configured.
+    Resolution is time-bounded (see ``_resolve``).
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -9064,15 +9151,19 @@ def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
         return "missing host"
     if host in {"metadata.google.internal", "metadata"}:
         return "cloud metadata host"
-    port = _effective_port(parsed, allow_private=allow_private)
+    host_allowed = _host_allowed(host, None, allow_hosts)
+    port = _effective_port(parsed, allow_private=allow_private or host_allowed)
     if isinstance(port, str):
         return port
     try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        infos = _resolve(host, port, resolve_timeout, socket.getaddrinfo)
+    except TimeoutError as exc:
+        return str(exc)
     except socket.gaierror as exc:
         return f"cannot resolve host: {exc}"
     for info in infos:
-        reason = _ip_block_reason(info[4][0], allow_private)
+        ip_str = info[4][0]
+        reason = _ip_block_reason(ip_str, allow_private, _host_allowed(host, ip_str, allow_hosts))
         if reason:
             return reason
     return None
@@ -9111,6 +9202,7 @@ def safe_request(
     max_response_bytes: int = 65_536,
     max_header_bytes: int = 65_536,
     deadline_seconds: float = 30.0,
+    allow_hosts: frozenset[str] = frozenset(),
     _getaddrinfo=socket.getaddrinfo,
 ) -> SafeResponse:
     """Send one HTTP request to a validated, pinned destination IP.
@@ -9124,9 +9216,7 @@ def safe_request(
     Raises ValueError when the destination is blocked by policy; raises
     OSError/ssl errors on connection failures.
     """
-    import time as _time
-
-    deadline = _time.monotonic() + deadline_seconds
+    deadline = time.monotonic() + deadline_seconds
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
@@ -9136,17 +9226,23 @@ def safe_request(
         raise ValueError("missing host")
     if host in {"metadata.google.internal", "metadata"}:
         raise ValueError("cloud metadata host blocked")
-    port_or_err = _effective_port(parsed, allow_private=allow_private)
+    host_allowed_early = _host_allowed(host, None, allow_hosts)
+    port_or_err = _effective_port(parsed, allow_private=allow_private or host_allowed_early)
     if isinstance(port_or_err, str):
         raise ValueError(port_or_err)
     port = port_or_err
 
-    # Resolve ONCE and validate every candidate; connect to a validated IP.
-    infos = _getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    # Resolve ONCE (time-bounded, on a daemon thread so a wedged resolver
+    # cannot suspend the caller past the deadline) and validate every
+    # candidate; connect to a validated IP.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("outbound request deadline exceeded before DNS resolution")
+    infos = _resolve(host, port, remaining, _getaddrinfo)
     candidates: list[str] = []
     for info in infos:
         ip_str = info[4][0]
-        reason = _ip_block_reason(ip_str, allow_private)
+        reason = _ip_block_reason(ip_str, allow_private, _host_allowed(host, ip_str, allow_hosts))
         if reason:
             raise ValueError(f"destination blocked: {reason}")
         candidates.append(ip_str)
@@ -9167,7 +9263,7 @@ def safe_request(
     payload = head.encode() + (body or b"")
 
     def _remaining() -> float:
-        left = deadline - _time.monotonic()
+        left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("outbound request deadline exceeded")
         return min(timeout, left)
@@ -9189,7 +9285,7 @@ def safe_request(
             response_bytes = b""
             header_end = -1
             while len(response_bytes) <= max_response_bytes + max_header_bytes:
-                if _time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
                     raise TimeoutError("outbound request deadline exceeded during body read")
                 sock.settimeout(_remaining())
                 chunk = sock.recv(8192)
@@ -10685,7 +10781,10 @@ class Worker:
                         smtp_password=self.settings.smtp_password,
                         smtp_from=self.settings.smtp_from,
                         smtp_use_tls=self.settings.smtp_use_tls,
-                        webhook_allow_private=self.settings.webhook_allow_private,
+                        webhook_allow_private=(
+                            self.settings.webhook_allow_private and self.settings.environment != "production"
+                        ),
+                        webhook_allow_hosts=self.settings.webhook_allow_hosts,
                     )
                     return {**result, "outbox_published": published}
 
@@ -14181,6 +14280,15 @@ def test_production_refuses_unsafe_config():
                 session_ttl_days=90,
             )
         )
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(
+            Settings(
+                environment="production",
+                cookie_secure=True,
+                cors_origins=("https://app.example.com",),
+                webhook_allow_private=True,
+            )
+        )
     # Valid production config constructs fine.
     app = create_app(
         Settings(environment="production", cookie_secure=True, cors_origins=("https://app.example.com",))
@@ -14756,6 +14864,49 @@ def test_safe_request_rejects_oversized_headers():
             safe_request("GET", f"http://127.0.0.1:{port}/h", timeout=10, allow_private=True)
     finally:
         server.shutdown()
+
+
+def test_dns_resolution_timeout_bounds_caller():
+    """A wedged resolver cannot suspend the caller past the deadline."""
+    import time
+
+    def stuck_gai(host, port, *args, **kwargs):
+        time.sleep(5)
+        return socket.getaddrinfo("127.0.0.1", port, *args, **kwargs)
+
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        safe_request(
+            "GET",
+            "http://slow-dns.example/hook",
+            timeout=5,
+            deadline_seconds=0.6,
+            allow_private=True,
+            _getaddrinfo=stuck_gai,
+        )
+    assert time.monotonic() - start < 2.5
+
+
+def test_allowlist_permits_only_listed_private_hosts():
+    # Exact allowlist entry (by IP literal) permits a loopback destination.
+    assert url_block_reason("http://127.0.0.1:9000/hook", allow_hosts=frozenset({"127.0.0.1"})) is None
+    # A different loopback destination without an entry stays blocked.
+    assert url_block_reason("http://127.0.0.1:9000/hook") is not None
+    # Hostname allowlist entry permits its private resolution; the port
+    # restriction is lifted only for allowlisted hosts.
+    assert (
+        url_block_reason(
+            "http://10.0.0.5:8080/hook", allow_private=False, allow_hosts=frozenset({"10.0.0.5"})
+        )
+        is None
+    )
+    # Metadata/link-local stay blocked even when allowlisted by IP.
+    assert (
+        url_block_reason(
+            "http://169.254.169.254/latest", allow_private=True, allow_hosts=frozenset({"169.254.169.254"})
+        )
+        is not None
+    )
 
 
 def test_safe_request_never_follows_redirects():

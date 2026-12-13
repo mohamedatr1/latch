@@ -1,23 +1,68 @@
 """Connection-time outbound HTTP security (anti-SSRF / DNS-rebinding).
 
-``safe_request`` resolves the hostname ONCE, validates every resolved IP,
-then connects to a validated IP directly. For HTTPS the TLS handshake uses
-SNI + certificate hostname verification against the original hostname, so
-pinning does not weaken TLS. Redirects are never followed (a 3xx is just a
-response status), response bodies are size-bounded, and only http/https
-schemes on policy-allowed ports are reachable.
+``safe_request`` resolves the hostname ONCE via a time-bounded resolver
+(daemon thread + bounded semaphore, so a wedged DNS server cannot suspend
+the caller past the overall deadline or accumulate unbounded threads),
+validates every resolved IP, then connects to a validated IP directly.
+For HTTPS the TLS handshake uses SNI + certificate hostname verification
+against the original hostname, so pinning does not weaken TLS. Redirects
+are never followed (a 3xx is just a response status), response bodies are
+size-bounded, and only http/https schemes on policy-allowed ports are
+reachable. Private/loopback destinations require either an explicit
+development opt-in or an exact entry in the per-host allowlist
+(``LATCH_WEBHOOK_ALLOW_HOSTS``); metadata/link-local ranges are always
+blocked.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ipaddress
+import queue
 import socket
 import ssl
+import threading
+import time
 from urllib.parse import urlparse
 
+# Bounded concurrent resolutions: a stuck resolver holds one slot (daemon
+# thread) until it returns; beyond the cap, new resolutions fail fast
+# instead of accumulating threads. The CALLER always respects its deadline.
+_RESOLVE_SEMAPHORE = threading.BoundedSemaphore(16)
 
-def _ip_block_reason(ip_str: str, allow_private: bool) -> str | None:
+
+def _resolve(host: str, port: int, timeout: float, getaddrinfo_fn) -> list:
+    """Resolve ``host`` with a hard caller-side timeout.
+
+    Runs getaddrinfo on a daemon thread under a bounded semaphore, so a
+    wedged resolver cannot suspend the caller past ``timeout`` and cannot
+    accumulate unbounded threads (stuck slots are released when the
+    resolver eventually returns; the thread dies with the process).
+    """
+    if not _RESOLVE_SEMAPHORE.acquire(blocking=False):
+        raise TimeoutError("too many concurrent DNS resolutions")
+    result_q: queue.Queue = queue.Queue(maxsize=1)
+
+    def worker() -> None:
+        try:
+            result_q.put(("ok", getaddrinfo_fn(host, port, proto=socket.IPPROTO_TCP)))
+        except BaseException as exc:  # noqa: BLE001 - forwarded to caller
+            result_q.put(("err", exc))
+        finally:
+            _RESOLVE_SEMAPHORE.release()
+
+    thread = threading.Thread(target=worker, daemon=True, name="latch-dns-resolve")
+    thread.start()
+    try:
+        kind, value = result_q.get(timeout=timeout)
+    except queue.Empty:
+        raise TimeoutError(f"DNS resolution timed out after {timeout:.1f}s for {host!r}") from None
+    if kind == "err":
+        raise value
+    return value
+
+
+def _ip_block_reason(ip_str: str, allow_private: bool, host_allowed: bool = False) -> str | None:
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
@@ -27,16 +72,29 @@ def _ip_block_reason(ip_str: str, allow_private: bool) -> str | None:
         ip = ip.ipv4_mapped
     if ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
         return f"{ip} is a blocked range (link-local/reserved/multicast)"
-    if not allow_private and (ip.is_private or ip.is_loopback):
+    # Private/loopback require general opt-in (dev) OR an exact allowlist
+    # entry for this destination (precise internal destinations only).
+    if not allow_private and not host_allowed and (ip.is_private or ip.is_loopback):
         return f"{ip} is private/loopback"
     return None
 
 
-def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+def _host_allowed(host: str, ip_str: str | None, allow_hosts: frozenset[str]) -> bool:
+    return host in allow_hosts or (ip_str is not None and ip_str in allow_hosts)
+
+
+def url_block_reason(
+    url: str,
+    *,
+    allow_private: bool = False,
+    allow_hosts: frozenset[str] = frozenset(),
+    resolve_timeout: float = 3.0,
+) -> str | None:
     """Pre-flight check used at configuration time (fast feedback).
 
     The authoritative enforcement is at connection time in ``safe_request``;
     this helper exists so bad targets are rejected when configured.
+    Resolution is time-bounded (see ``_resolve``).
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -46,15 +104,19 @@ def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
         return "missing host"
     if host in {"metadata.google.internal", "metadata"}:
         return "cloud metadata host"
-    port = _effective_port(parsed, allow_private=allow_private)
+    host_allowed = _host_allowed(host, None, allow_hosts)
+    port = _effective_port(parsed, allow_private=allow_private or host_allowed)
     if isinstance(port, str):
         return port
     try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        infos = _resolve(host, port, resolve_timeout, socket.getaddrinfo)
+    except TimeoutError as exc:
+        return str(exc)
     except socket.gaierror as exc:
         return f"cannot resolve host: {exc}"
     for info in infos:
-        reason = _ip_block_reason(info[4][0], allow_private)
+        ip_str = info[4][0]
+        reason = _ip_block_reason(ip_str, allow_private, _host_allowed(host, ip_str, allow_hosts))
         if reason:
             return reason
     return None
@@ -93,6 +155,7 @@ def safe_request(
     max_response_bytes: int = 65_536,
     max_header_bytes: int = 65_536,
     deadline_seconds: float = 30.0,
+    allow_hosts: frozenset[str] = frozenset(),
     _getaddrinfo=socket.getaddrinfo,
 ) -> SafeResponse:
     """Send one HTTP request to a validated, pinned destination IP.
@@ -106,9 +169,7 @@ def safe_request(
     Raises ValueError when the destination is blocked by policy; raises
     OSError/ssl errors on connection failures.
     """
-    import time as _time
-
-    deadline = _time.monotonic() + deadline_seconds
+    deadline = time.monotonic() + deadline_seconds
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
@@ -118,17 +179,23 @@ def safe_request(
         raise ValueError("missing host")
     if host in {"metadata.google.internal", "metadata"}:
         raise ValueError("cloud metadata host blocked")
-    port_or_err = _effective_port(parsed, allow_private=allow_private)
+    host_allowed_early = _host_allowed(host, None, allow_hosts)
+    port_or_err = _effective_port(parsed, allow_private=allow_private or host_allowed_early)
     if isinstance(port_or_err, str):
         raise ValueError(port_or_err)
     port = port_or_err
 
-    # Resolve ONCE and validate every candidate; connect to a validated IP.
-    infos = _getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    # Resolve ONCE (time-bounded, on a daemon thread so a wedged resolver
+    # cannot suspend the caller past the deadline) and validate every
+    # candidate; connect to a validated IP.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("outbound request deadline exceeded before DNS resolution")
+    infos = _resolve(host, port, remaining, _getaddrinfo)
     candidates: list[str] = []
     for info in infos:
         ip_str = info[4][0]
-        reason = _ip_block_reason(ip_str, allow_private)
+        reason = _ip_block_reason(ip_str, allow_private, _host_allowed(host, ip_str, allow_hosts))
         if reason:
             raise ValueError(f"destination blocked: {reason}")
         candidates.append(ip_str)
@@ -149,7 +216,7 @@ def safe_request(
     payload = head.encode() + (body or b"")
 
     def _remaining() -> float:
-        left = deadline - _time.monotonic()
+        left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("outbound request deadline exceeded")
         return min(timeout, left)
@@ -171,7 +238,7 @@ def safe_request(
             response_bytes = b""
             header_end = -1
             while len(response_bytes) <= max_response_bytes + max_header_bytes:
-                if _time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
                     raise TimeoutError("outbound request deadline exceeded during body read")
                 sock.settimeout(_remaining())
                 chunk = sock.recv(8192)

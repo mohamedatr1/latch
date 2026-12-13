@@ -88,6 +88,14 @@ class Settings:
         default_factory=lambda: os.environ.get("LATCH_WEBHOOK_ALLOW_PRIVATE", "").lower()
         in ("1", "true", "yes")
     )
+    # Precise per-host allowlist for private/loopback webhook destinations
+    # (exact hostnames or IPs). Preferred over the blanket private opt-in,
+    # which production startup refuses.
+    webhook_allow_hosts: frozenset[str] = field(
+        default_factory=lambda: frozenset(
+            h.strip().lower() for h in os.environ.get("LATCH_WEBHOOK_ALLOW_HOSTS", "").split(",") if h.strip()
+        )
+    )
     # MFA (TOTP) secret encryption key (Fernet key). Unset = MFA setup disabled.
     totp_encryption_configured: bool = field(
         default_factory=lambda: bool(os.environ.get("LATCH_TOTP_ENCRYPTION_KEY"))
@@ -115,6 +123,7 @@ class Settings:
             "rate_limit_backend": self.rate_limit_backend,
             "retention_days": self.retention_days,
             "webhook_configured": bool(self.webhook_url),
+            "webhook_allow_hosts_count": len(self.webhook_allow_hosts),
             "oidc_configured": bool(self.oidc_issuer_url and self.oidc_client_id),
             "mfa_configured": self.totp_encryption_configured,
             "smtp_configured": bool(self.smtp_host),

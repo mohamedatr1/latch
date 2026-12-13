@@ -155,6 +155,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if not (1 <= settings.session_ttl_days <= 30):
             problems.append(f"session TTL must be 1..30 days in production (got {settings.session_ttl_days})")
+        if settings.webhook_allow_private:
+            problems.append(
+                "LATCH_WEBHOOK_ALLOW_PRIVATE grants blanket private access; "
+                "use LATCH_WEBHOOK_ALLOW_HOSTS with exact internal hosts instead"
+            )
         if problems:
             raise RuntimeError(
                 "refusing to start with unsafe production configuration: " + "; ".join(problems)
@@ -1611,8 +1616,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 422, "VALIDATION_ERROR", "email notifications require LATCH_SMTP_HOST to be configured"
             )
         if body.kind in ("webhook", "slack"):
-            allow_private = settings.webhook_allow_private or settings.environment != "production"
-            reason = url_block_reason(body.target, allow_private=allow_private)
+            allow_private = settings.webhook_allow_private and settings.environment != "production"
+            reason = url_block_reason(
+                body.target,
+                allow_private=allow_private or settings.environment != "production",
+                allow_hosts=settings.webhook_allow_hosts,
+            )
             if reason:
                 raise _err(422, "VALIDATION_ERROR", f"notification target blocked: {reason}")
         row = NotificationChannel(

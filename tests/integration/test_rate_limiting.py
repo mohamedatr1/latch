@@ -114,6 +114,15 @@ def test_production_refuses_unsafe_config():
                 session_ttl_days=90,
             )
         )
+    with pytest.raises(RuntimeError, match="unsafe production"):
+        create_app(
+            Settings(
+                environment="production",
+                cookie_secure=True,
+                cors_origins=("https://app.example.com",),
+                webhook_allow_private=True,
+            )
+        )
     # Valid production config constructs fine.
     app = create_app(
         Settings(environment="production", cookie_secure=True, cors_origins=("https://app.example.com",))

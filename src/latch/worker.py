@@ -103,7 +103,10 @@ class Worker:
                         smtp_password=self.settings.smtp_password,
                         smtp_from=self.settings.smtp_from,
                         smtp_use_tls=self.settings.smtp_use_tls,
-                        webhook_allow_private=self.settings.webhook_allow_private,
+                        webhook_allow_private=(
+                            self.settings.webhook_allow_private and self.settings.environment != "production"
+                        ),
+                        webhook_allow_hosts=self.settings.webhook_allow_hosts,
                     )
                     return {**result, "outbox_published": published}
 
