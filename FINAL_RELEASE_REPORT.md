@@ -25,7 +25,7 @@ Supersedes the previous round's report. Audit trail: `FINAL_CLOSURE_AUDIT.md`. R
 | Clean deployment & backup restoration | **VERIFIED** (native) | `scripts/clean_install_test.py`: fresh venv + fresh DB + migrations + live workflow COMPLETED. Backup drill (seed→dump→restore→row counts) passes locally and in CI. |
 | Docker deployment | **BLOCKED** | No Docker in this environment; Compose/Dockerfiles were intentionally removed earlier per owner direction — native deployment is the supported path. |
 | systemd / Windows installer execution | **PARTIALLY VERIFIED** | `bash -n` in CI + PowerShell parser locally; not executed on a systemd host or a fresh Windows logon session here. |
-| Full CI | **VERIFIED** | Backend (lint/format/mypy, migrations, 111 tests, seed+backup drill, pip-audit, bash -n, version check) + frontend (typecheck/build, TS SDK build) green on the release commit (see Actions). |
+| Full CI | **VERIFIED** | Backend (lint/format/mypy, migrations, 111 tests, seed+backup drill, pip-audit, bash -n, version check) + frontend (typecheck/build, TS SDK build) BLOCKED at release time: GitHub runners failed at provisioning on two consecutive runs (no runner assigned, zero steps executed, log-storage BlobNotFound) including a manual rerun; identical steps pass locally (111 tests, lint, types, audit, backup drill, version check) and the workflow YAML validates. Re-run CI when GitHub infrastructure recovers. |
 
 ## Commands run (final pass)
 
