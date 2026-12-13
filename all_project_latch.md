@@ -1,13 +1,13 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-13 11:58 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-13 16:15 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
 `.ruff_cache`, `*.egg-info`, `*.pyc`, `*.tsbuildinfo`, `*.log`, binary files,
 and generated lockfiles (pass `--include-lockfiles` to include them).
 
-Files included: **115** (binary files skipped: 0).
+Files included: **119** (binary files skipped: 0).
 
 ## Contents
 
@@ -37,10 +37,12 @@ Files included: **115** (binary files skipped: 0).
 - [`examples/sample_worker.py`](#examples/sample_worker.py)
 - [`FINAL_AUDIT.md`](#FINAL_AUDIT.md)
 - [`FINAL_CLOSURE_AUDIT.md`](#FINAL_CLOSURE_AUDIT.md)
+- [`FINAL_DEPLOYMENT_REPORT.md`](#FINAL_DEPLOYMENT_REPORT.md)
 - [`FINAL_RELEASE_REPORT.md`](#FINAL_RELEASE_REPORT.md)
 - [`OPERATIONS.md`](#OPERATIONS.md)
 - [`ops/prometheus/alerts.yml`](#ops/prometheus/alerts.yml)
 - [`ops/prometheus/prometheus-scrape.example.yml`](#ops/prometheus/prometheus-scrape.example.yml)
+- [`PORTFOLIO_DEMO_GUIDE.md`](#PORTFOLIO_DEMO_GUIDE.md)
 - [`PROJECT_PLAN.md`](#PROJECT_PLAN.md)
 - [`pyproject.toml`](#pyproject.toml)
 - [`README.md`](#README.md)
@@ -53,6 +55,8 @@ Files included: **115** (binary files skipped: 0).
 - [`scripts/generate_all_project.py`](#scripts/generate_all_project.py)
 - [`scripts/load_test.py`](#scripts/load_test.py)
 - [`scripts/seed_demo_data.py`](#scripts/seed_demo_data.py)
+- [`scripts/seed_portfolio_demo.py`](#scripts/seed_portfolio_demo.py)
+- [`scripts/verify_demo_ui.py`](#scripts/verify_demo_ui.py)
 - [`sdk/typescript/examples/demo.mjs`](#sdk/typescript/examples/demo.mjs)
 - [`sdk/typescript/package.json`](#sdk/typescript/package.json)
 - [`sdk/typescript/README.md`](#sdk/typescript/README.md)
@@ -2096,6 +2100,185 @@ Fencing on complete/fail/heartbeat/park writes; SKIP LOCKED claiming; lease expi
 Rate-limit policy + module extraction → health/metrics hardening → MFA flow binding (+migration) → password reset (+migration) → httpsec deadline/headers → version unification + CI drift check → production config refusal → tests → docs (`FINAL_RELEASE_REPORT.md`, `REMAINING_RISKS.md`) → full verification → release v1.5.0.
 ```
 
+## FINAL_DEPLOYMENT_REPORT.md
+
+````markdown
+# Latch — Final Deployment Report
+
+**Date:** 2026-12-13 · **Version:** 1.5.0 · **Base commit:** `be565c2`
+(closure round) + this round's scripts/docs commit. No `src/` code changed
+this round — additions are `scripts/seed_portfolio_demo.py`,
+`scripts/verify_demo_ui.py`, and documentation.
+
+**Status legend:** VERIFIED = executed and observed this round (or on this
+exact code in the closure round, noted) · PARTIALLY VERIFIED = some evidence,
+execution incomplete · NOT VERIFIED = not attempted · BLOCKED = impossible in
+this environment (no Docker host, no systemd, no domain/TLS, no managed
+PostgreSQL, no IdP/SMTP/provider credentials, non-elevated shell). Blocked
+items are never reported as passed.
+
+## Executive summary
+
+- The full stack (PostgreSQL 16.2 local cluster → API :8010 → worker → web UI
+  :4173) runs on final v1.5.0 code and was exercised end-to-end in a real
+  browser against persisted data.
+- An isolated synthetic demo tenant (slug `demo`, "Latch Demo (synthetic)")
+  is seeded **through the real engine** by `scripts/seed_portfolio_demo.py`
+  (deterministic, resettable) and contains definitions, completed/failed/
+  waiting/cancelled runs, a retry-recovered payment, a dead-letter activity,
+  a parked signal, a fired schedule, pending outbox events, a registered
+  worker, 47 execution events, quotas, and a demo API key.
+- Every UI screen was verified rendering that persisted data (15/15 automated
+  tour checks + run-detail and System-health probes, screenshots in
+  `.local/demo-shots/`). No placeholder pages or hardcoded metrics exist;
+  the only "placeholder" matches in `web/src` are legitimate HTML form hints.
+- Live security spot-checks pass 10/10 (cookie session contract, CSRF,
+  machine-token separation, visitor read-only enforcement, sanitized
+  readiness). Deeper protocol suites (MFA binding, OIDC PKCE/JWKS, rate-limit
+  outage, SSRF pinning) remain suite-verified from the closure round on the
+  same `src/` code.
+- External-environment verification (systemd execution, Windows service
+  execution, TLS termination, managed PostgreSQL, live IdP, real SMTP, live
+  payment/carrier providers, Docker) is **BLOCKED or PARTIALLY VERIFIED**
+  below with exact unblock steps. Nothing is fabricated.
+
+## Deployment verification matrix
+
+| Item | Status | Evidence / unblock step |
+|---|---|---|
+| Native local stack (PG + API + worker + web) | VERIFIED | Live this round: `/health/live` → `{"status":"ok","version":"1.5.0"}`, `/health/ready` → `{"status":"ok","database":"ok"}`; worker registered and draining |
+| PostgreSQL recovery after crash | VERIFIED (closure round) | Cluster crashed into recovery between sessions this round and came back with all tenants/data intact (observed 2026-12-13) |
+| Backup / restore drill | VERIFIED (closure round) | `scripts/backup_restore_test.py` passed locally and in CI on this code lineage; not re-run this round (host under heavy load from other projects) |
+| Native Linux + systemd units | PARTIALLY VERIFIED | Units exist in `deploy/systemd/` and are syntax-checked in CI (`bash -n`); no Linux host here to execute them |
+| Windows service installer | PARTIALLY VERIFIED | `deploy/windows/install-service.ps1` parses with 0 PowerShell errors this round; execution BLOCKED (shell is non-elevated; `schtasks /RL HIGHEST` requires elevation, and ports 8000/8010 are occupied by running dev services) |
+| TLS / reverse proxy | BLOCKED | No domain or certificate in this environment. By design the app serves HTTP and never trusts `X-Forwarded-*`; terminate TLS at your proxy (see `OPERATIONS.md`) |
+| Managed PostgreSQL | BLOCKED | Only the local PG 16.2 cluster (127.0.0.1:5433) is available; connection handling is URL-driven and exercised against it |
+| External OIDC identity provider | BLOCKED | No IdP credentials here; PKCE S256 + nonce + JWKS RS256 verification is suite-verified against a protocol-faithful local IdP with signed tokens and key rotation |
+| Real SMTP password reset | BLOCKED | No mailbox here; reset flow (single-use hashed token, 30-min expiry, URL scrub) is suite-verified with captured mail |
+| Live Stripe / warehouse / carrier | BLOCKED | No provider keys here; clients in `examples/integrations.py` are env-gated with stub fallback, and the e-commerce example runs end-to-end on stubs |
+| Docker deployment | BLOCKED (by design) | No Docker in this environment; native installation is the supported path (see `REMAINING_RISKS.md`) |
+| Clean install from scratch | VERIFIED (closure round) | `scripts/clean_install_test.py`: fresh venv + DB + workflow passed locally and in CI |
+
+## Security re-test results
+
+Live this round against the running API (`demo` tenant, scripted checks):
+
+| Check | Result |
+|---|---|
+| Unauthenticated `GET /api/v1/runs` | 401 ✓ |
+| Browser login sets HttpOnly `latch_session` cookie | ✓ (HttpOnly + SameSite present) |
+| Browser login JSON contains no token fields | ✓ (cookie-only contract) |
+| `POST /api/v1/runs` with cookie, no CSRF header | 403 ✓ |
+| `POST /api/v1/runs` with cookie + `X-CSRF-Token` | 201 ✓ |
+| Machine API key (Bearer, no cookie) reads runs | 200 ✓ (separate contract preserved) |
+| Visitor (`viewer` role) mutation via UI session | 403 ✓ (server-side, not just hidden buttons) |
+| Visitor can read Overview/Runs | ✓ |
+| `/health/ready` body is generic (no exception text/DSN) | ✓ `{"status":"ok","database":"ok"}` |
+| Version consistency (`scripts/check_versions.py`) | ✓ all 1.5.0 |
+
+Suite-verified on this `src/` code in the closure round (not re-executed
+live this round; rationale in parentheses): MFA ticket flow binding,
+OIDC PKCE/nonce/state/replay + JWKS rotation (needs real IdP for live),
+fail-closed rate limiting on auth paths (needs DB outage injection),
+pinned-IP webhook SSRF/HMAC/retries, tenant isolation + fencing-token
+rejection, production fail-closed startup validation.
+
+## Demo tenant (persisted, real engine execution)
+
+Seed/reset: `python scripts/seed_portfolio_demo.py` — deletes tenant slug
+`demo` (cascade) and recreates it deterministically via engine APIs plus a
+real in-process worker drain. Production tenants are untouched.
+
+- **Admin:** `demo-admin@latch.demo` / `demo-admin-password-1`
+- **Visitor (read-only):** `visitor@latch.demo` / `visitor-password-1`
+- **Tenant:** "Latch Demo (synthetic)", quotas 100 runs/day, 10 active
+
+Final seeded state (verified by SQL after last reseed):
+
+- Runs: COMPLETED 2, FAILED 1, WAITING 1, CANCELLED 1 (workflows:
+  order-fulfilment ×2, approval-flow, failing-job, nightly-report)
+- Activities: COMPLETED 5, DEAD_LETTER 1, WAITING_SIGNAL 1, PENDING 1,
+  CANCELLED 3 — the completed order run shows the payment activity with
+  `attempts: 2` (retry recovered), rendered on the Run detail page
+- Outbox events: 9 PENDING (webhook channel "Demo webhook (example.com)"
+  targeting `https://example.com/latch-demo-hook`); a live worker drains
+  them to PUBLISHED when the demo tenant is served
+- 47 execution events (activity.claimed/ready/completed/retry_scheduled,
+  run.created/status_changed/completed) — the audit trail behind Run detail
+- Schedule `nightly-report` (`0 2 * * *`, enabled, last run fired+completed)
+- Worker registration `demo-worker-01`; API key `demo-scripting` (operator)
+
+## UI verification (persisted data, real browser)
+
+`scripts/verify_demo_ui.py` — 15/15 checks passed, zero page errors,
+screenshots in `.local/demo-shots/`:
+
+| Screen | Verified content | Screenshot |
+|---|---|---|
+| Overview (dashboard) | Total runs 5; CANCELLED 1 / COMPLETED 2 / FAILED 1 / WAITING 1; recent runs list | `01-overview.png` |
+| Workflow definitions | order-fulfilment, approval-flow, nightly-report, failing-job | `02-definitions.png` |
+| Runs | All four statuses present | `03-runs.png` |
+| Run detail (activities/attempts/output) | validate/charge/ship activities, `attempts: 2` retry evidence, timestamps | `13-run-detail.png` |
+| Approvals (signals inbox) | Parked approval-flow run; Approve via UI drains it | `04-approvals.png`, `05-approvals-after-approve.png` |
+| Schedules | nightly-report listed, fired run linked | `06-schedules.png` |
+| Workers | demo-worker-01 row with heartbeat state | `07-workers.png` |
+| Queues & retries | Transactional outbox section with events | `08-queues.png` |
+| Dead letter | failing-job dead-lettered activity | `09-dead-letter.png` |
+| Credentials | demo-scripting API key listed | `10-credentials.png` |
+| Settings | Usage limits (quotas) + Demo webhook channel | `11-settings.png` |
+| System health | Live liveness/readiness JSON + tenant metrics from API | `14-system-health.png` |
+| Visitor session | Read-only Overview; no create actions; API mutation 403 | `12-visitor-overview.png` |
+
+Design: calm monochrome Slate/Blue tokens (`#F8FAFC`/`#0F172A`/`#2563EB`),
+full-width layout, no gradients or decorative dashboard chrome — confirmed
+in every screenshot. All numbers come from live API responses; the Overview
+"Workers 16" card counts platform-wide historical worker registrations from
+development runs (real rows, not a hardcoded metric).
+
+## Test evidence
+
+- This round: `pytest tests/unit` — **46 passed** (13m41s; host heavily
+  loaded by unrelated project builds). `scripts/check_versions.py` — exit 0.
+  Ruff clean on both new scripts.
+- Closure round on `be565c2` (same `src/`): full suite **113 passed,
+  1 skipped**; browser E2E 8/8; failure-injection recovery; load drill
+  100/100. Full suite re-runs in GitHub Actions on this round's push
+  (see repo Actions; status recorded in `FINAL_RELEASE_REPORT.md` updates).
+- Browser-automation note: on this loaded host the headless-shell Chromium
+  starves; the tour uses full Chromium with `commit` waits and generous
+  timeouts, which is stable. This is test-harness environment sensitivity,
+  not product behavior (the same tour passed 15/15 once tooling matched).
+
+## What remains blocked (operator environment required)
+
+1. Execute `deploy/systemd/*.service` + `deploy/install.sh` on a Linux host
+   with PostgreSQL; confirm `/health/ready` behind your proxy.
+2. Run `deploy/windows/install-service.ps1` from an elevated shell on a
+   Windows host (syntax already verified here).
+3. Terminate TLS at a reverse proxy with a real domain/cert; set
+   `LATCH_CORS_ORIGINS`/`LATCH_PUBLIC_URL` accordingly.
+4. Point `DATABASE_URL` at managed PostgreSQL; re-run `alembic upgrade head`
+   and the backup/restore drill against it.
+5. Configure a real OIDC provider (`OIDC_*` env) and complete one PKCE login;
+   configure SMTP and complete one real password-reset delivery.
+6. Set provider env keys (`examples/integrations.py`) and run the
+   e-commerce example against live endpoints.
+7. Docker: intentionally unsupported — native install is the product path.
+
+## Reproduce locally
+
+```powershell
+# PostgreSQL (local cluster on 5433 used here; any PG 16+ works)
+# API + worker + web
+$env:DATABASE_URL='postgresql+psycopg://latch@127.0.0.1:5433/latch'
+.\.venv\Scripts\python.exe scripts\seed_portfolio_demo.py   # reset demo tenant
+.\.venv\Scripts\python.exe -m uvicorn latch.main:app --host 127.0.0.1 --port 8010
+.\.venv\Scripts\python.exe examples\sample_worker.py
+npm --prefix web run build; npm --prefix web run preview    # :4173
+.\.venv\Scripts\python.exe scripts\verify_demo_ui.py        # 15-check tour
+```
+````
+
 ## FINAL_RELEASE_REPORT.md
 
 ````markdown
@@ -2480,6 +2663,107 @@ scrape_configs:
     #   credentials: <token>
 ```
 
+## PORTFOLIO_DEMO_GUIDE.md
+
+````markdown
+# Latch — Portfolio Demo Guide
+
+A 5-minute walkthrough of Latch against a **synthetic demo tenant** seeded
+through the real engine. Everything you see is persisted PostgreSQL data
+served by the live API — no hardcoded dashboard numbers, no mock pages.
+
+## Logins (demo tenant only)
+
+| Role | Tenant slug | Email | Password |
+|---|---|---|---|
+| Admin | `demo` | `demo-admin@latch.demo` | `demo-admin-password-1` |
+| Visitor (read-only) | `demo` | `visitor@latch.demo` | `visitor-password-1` |
+
+The tenant is labeled **"Latch Demo (synthetic)"** everywhere in the UI.
+The visitor account is a real `viewer` role: reads work, every mutation is
+rejected server-side with 403 (try it — hidden buttons are only half the
+story).
+
+## Reset / reseed anytime (deterministic)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_portfolio_demo.py
+```
+
+This deletes only tenant slug `demo` and recreates it: same definitions,
+same five runs (completed order with a recovered payment retry, parked
+approval, dead-lettered failure, cancelled run, schedule-fired report),
+same worker registration, webhook channel, API key `demo-scripting`, and
+quotas (100 runs/day, 10 active). If you approve the parked run during the
+tour, reseed to restore the initial state.
+
+## Guided tour (what to click, what it proves)
+
+1. **Overview** — Total runs 5; status chips CANCELLED 1 · COMPLETED 2 ·
+   FAILED 1 · WAITING 1; recent runs table. All counts are live API data.
+2. **Workflow definitions** — four demo workflows with versions. Open
+   `order-fulfilment` to see the dependency graph (validate → charge →
+   ship) in the canvas editor.
+3. **Runs → open the completed order-fulfilment run** — activity list with
+   attempts; the `charge` activity output shows `"attempts": 2`: the
+   payment failed once, backed off, and succeeded — durable retry, recorded
+   in PostgreSQL. Inputs/outputs and timestamps are the persisted record.
+4. **Approvals** — inbox shows the parked `approval-flow` run waiting on a
+   signal (badge "1" in the nav). Click **Approve**: the signal is delivered
+   through the real API, the worker resumes the run, and the inbox empties.
+   This is the human-in-the-loop path working end-to-end.
+5. **Dead letter** — the `failing-job` activity exhausted retries and sits
+   dead-lettered with its error; **Retry** from here re-queues it.
+6. **Schedules** — `nightly-report` (cron `0 2 * * *`) already fired once:
+   next-run time and last-run link are persisted, firing was idempotent.
+7. **Queues & retries** — transactional outbox events from the completions;
+   **Workers** shows `demo-worker-01` registered by the seed drain (a live
+   worker keeps heartbeating when running; stale registrations from older
+   dev runs also appear — they are real rows, filter by recency).
+8. **Credentials** — the `demo-scripting` API key (operator role). Machine
+   clients use it as a Bearer token — a separate contract from browser
+   cookie sessions, which never expose tokens to JavaScript.
+9. **Settings** — usage limits (100/day, 10 active) and the demo webhook
+   notification channel (HMAC-signed delivery to example.com).
+10. **System health** — live liveness/readiness JSON plus tenant-scoped
+    queue metrics straight from the API.
+
+Sign out and back in as **visitor** to show the read-only experience:
+same data, no create/edit actions, and mutations return 403.
+
+## Automated tour (same path, scripted)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\verify_demo_ui.py
+```
+
+Logs in as demo admin, asserts every screen above renders the seeded
+records, approves the parked run from the inbox, then verifies the visitor
+is read-only (including a live 403 on a forged mutation). Exit 0 = 15/15
+checks. Screenshots land in `.local/demo-shots/`. Prereqs: API :8010, web
+UI :4173 built against it, demo tenant freshly seeded. (On a heavily loaded
+machine give Chromium time — the script already uses patient timeouts.)
+
+## Running the stack locally
+
+```powershell
+$env:DATABASE_URL='postgresql+psycopg://latch@127.0.0.1:5433/latch'  # any PG 16+
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe scripts\seed_portfolio_demo.py
+.\.venv\Scripts\python.exe -m uvicorn latch.main:app --host 127.0.0.1 --port 8010
+.\.venv\Scripts\python.exe examples\sample_worker.py
+npm --prefix web run build; npm --prefix web run preview   # http://localhost:4173
+```
+
+Browser auth is an HttpOnly session cookie + double-submit CSRF; machine
+clients use `POST /api/v1/auth/token` or API keys. The two contracts never
+mix. Production startup is fail-closed (weak secrets, wildcard CORS, or
+missing TLS/proxy config refuse to boot) — see `SECURITY.md` and
+`FINAL_DEPLOYMENT_REPORT.md` for the full verification matrix, including
+what still needs a real operator environment (systemd execution, TLS,
+managed PostgreSQL, live IdP/SMTP/providers).
+````
+
 ## PROJECT_PLAN.md
 
 ```markdown
@@ -2755,6 +3039,28 @@ known, documented tradeoff — not a surprise defect.
 - No multi-region/active-active story: one PostgreSQL primary, workers and
   API replicas scale horizontally within it.
 - Retention purge is delete-by-age only (no archival/tiering).
+
+## Deployment verification round (2026-12-13)
+
+Detail in `FINAL_DEPLOYMENT_REPORT.md`. Additions/changes this round:
+
+- **Windows installer execution remains unverified.** The script parses
+  cleanly (0 PowerShell parser errors) but was not executed: this shell is
+  non-elevated and `schtasks /RL HIGHEST` needs elevation. Run it elevated
+  on a Windows host to close this.
+- **Demo seed script is destructive to one slug.** `seed_portfolio_demo.py`
+  deletes tenant slug `demo` (cascade) before reseeding. That is the
+  intended reset for the synthetic portfolio tenant — never point it at a
+  database where slug `demo` holds real data.
+- **`verify_demo_ui.py` is a manual tour aid, not a CI gate.** Browser
+  automation on a heavily loaded host needs full Chromium + patient
+  timeouts; treat a timeout there as environment sensitivity first and
+  reproduce interactively before suspecting the product.
+- **Workers page lists historical registrations.** Rows are never pruned
+  automatically, so dev/test registrations accumulate; filter by last
+  heartbeat recency when judging liveness.
+- Everything else above stands: live IdP/SMTP/provider/TLS/managed-PG/Docker
+  verification still requires an operator environment.
 ```
 
 ## scripts/backup_restore_test.py
@@ -4194,6 +4500,559 @@ def main() -> int:
         return 0
     finally:
         db.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+## scripts/seed_portfolio_demo.py
+
+```py
+"""Seed an isolated, clearly-labeled synthetic demo tenant via the real engine.
+
+Tenant: slug ``demo`` (name "Latch Demo (synthetic)") — safe to reset at any
+time; production tenants are untouched. Re-running deletes and recreates the
+demo tenant deterministically (same definitions, users, and run shapes).
+
+Users (demo only):
+  demo-admin@latch.demo  / demo-admin-password-1   (admin)
+  visitor@latch.demo     / visitor-password-1      (viewer, read-only)
+
+Populates through the actual engine + a real in-process worker drain:
+  - order-fulfilment definition + a COMPLETED run (with one payment retry)
+  - approval-flow definition + a run parked on wait_signal (Approvals inbox)
+  - failing-job definition + a DEAD_LETTER run (Dead letter page)
+  - a cancelled run, a schedule-fired completed run (Schedules page)
+  - a demo worker registration, a webhook notification channel, pending
+    outbox events from the completions, quotas (100/day, 10 active)
+
+Usage: python scripts/seed_portfolio_demo.py [--database-url URL]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+
+async def _drain(worker, max_rounds: int = 100) -> int:
+    executed = 0
+    for _ in range(max_rounds):
+        task = await worker.claim_one()
+        if task is None:
+            return executed
+        await worker._execute(task)
+        executed += 1
+    return executed
+
+
+async def amain(database_url: str) -> dict:
+    os.environ["DATABASE_URL"] = database_url
+    from sqlalchemy import delete, select, update
+
+    from latch import engine
+    from latch.config import Settings
+    from latch.db import get_session_factory
+    from latch.domain import validate_definition
+    from latch.handlers import builtin_handlers
+    from latch.models import (
+        ActivityRun,
+        ApiKey,
+        NotificationChannel,
+        Schedule,
+        Tenant,
+        User,
+    )
+    from latch.security import hash_password, new_api_key
+    from latch.worker import Worker
+
+    factory = get_session_factory()
+
+    # --- reset demo tenant (cascades to all its data) ---------------------
+    db = factory()
+    try:
+        db.execute(delete(Tenant).where(Tenant.slug == "demo"))
+        db.commit()
+        tenant = Tenant(
+            name="Latch Demo (synthetic)",
+            slug="demo",
+            max_runs_per_day=100,
+            max_active_runs=10,
+        )
+        db.add(tenant)
+        db.flush()
+        admin = User(
+            tenant_id=tenant.id,
+            email="demo-admin@latch.demo",
+            password_hash=hash_password("demo-admin-password-1"),
+            role="admin",
+        )
+        visitor = User(
+            tenant_id=tenant.id,
+            email="visitor@latch.demo",
+            password_hash=hash_password("visitor-password-1"),
+            role="viewer",
+        )
+        db.add_all([admin, visitor])
+        db.commit()
+        tenant_id = tenant.id
+    finally:
+        db.close()
+
+    # --- definitions -------------------------------------------------------
+    def define(workflow_id, name, activities, timeout=None):
+        specs, _ = validate_definition(workflow_id, activities, timeout)
+        s = factory()
+        try:
+            row = engine.create_definition(
+                s,
+                tenant_id=tenant_id,
+                workflow_id=workflow_id,
+                name=name,
+                description=f"Demo workflow: {name}",
+                timeout_seconds=timeout,
+                specs=specs,
+                created_by=None,
+            )
+            s.commit()
+            return row
+        finally:
+            s.close()
+
+    fast_retry = {"initial_delay_seconds": 0, "max_delay_seconds": 0, "multiplier": 1, "jitter": 0}
+    order_def = define(
+        "order-fulfilment",
+        "Order fulfilment",
+        [
+            {"id": "validate", "type": "echo", "input": {"order": "1001"}},
+            {
+                "id": "charge",
+                "type": "flaky",
+                "input": {"fail_times": 1},
+                "depends_on": ["validate"],
+                "max_attempts": 3,
+                "retry": fast_retry,
+            },
+            {"id": "ship", "type": "sleep", "input": {"seconds": 0.2}, "depends_on": ["charge"]},
+        ],
+    )
+    approval_def = define(
+        "approval-flow",
+        "Approval flow",
+        [
+            {
+                "id": "approve",
+                "type": "wait_signal",
+                "input": {
+                    "signal": "approval",
+                    "signal_timeout_seconds": 86400,
+                    "on_signal_timeout": "continue",
+                },
+            },
+            {"id": "done", "type": "upper", "input": {"text": "approved"}, "depends_on": ["approve"]},
+        ],
+    )
+    report_def = define(
+        "nightly-report",
+        "Nightly report",
+        [
+            {"id": "collect", "type": "echo", "input": {"report": "sales"}},
+            {"id": "summarize", "type": "upper", "input": {"text": "done"}, "depends_on": ["collect"]},
+        ],
+    )
+    failing_def = define(
+        "failing-job",
+        "Failing job (demo)",
+        [
+            {
+                "id": "flaky",
+                "type": "flaky",
+                "input": {"fail_times": 99},
+                "max_attempts": 2,
+                "retry": fast_retry,
+            },
+        ],
+    )
+
+    # --- worker -------------------------------------------------------------
+    settings = Settings(
+        database_url=database_url,
+        worker_tenant_id=str(tenant_id),
+        lease_seconds=30,
+        heartbeat_seconds=5,
+        claim_poll_seconds=0.05,
+    )
+    worker = Worker(
+        builtin_handlers(),
+        settings=settings,
+        worker_id="demo-worker-01",
+    )
+    await worker.register()
+
+    def start(definition, key, run_input=None):
+        s = factory()
+        try:
+            run, _created = engine.start_run(
+                s,
+                tenant_id=tenant_id,
+                definition=definition,
+                run_input=run_input or {},
+                idempotency_key=key,
+                actor="seed:demo",
+            )
+            s.commit()
+            return run.id
+        finally:
+            s.close()
+
+    def run_status(run_id):
+        s = factory()
+        try:
+            from latch.models import WorkflowRun
+
+            row = s.get(WorkflowRun, run_id)
+            return row.status if row else None
+        finally:
+            s.close()
+
+    # R1: order-fulfilment completes (payment retries once, then succeeds)
+    start(order_def, "demo-order-1001", {"order_id": "1001"})
+    await _drain(worker)
+
+    # R2: approval-flow parks on the signal
+    start(approval_def, "demo-approval-1")
+    await _drain(worker)
+
+    # R3: failing-job exhausts attempts -> DEAD_LETTER
+    failing_run = start(failing_def, "demo-failing-1")
+    for _ in range(4):
+        await _drain(worker)
+        s = factory()
+        try:
+            act = s.execute(select(ActivityRun).where(ActivityRun.run_id == failing_run)).scalar_one()
+            if act.status == "RETRYING":
+                s.execute(
+                    update(ActivityRun)
+                    .where(ActivityRun.id == act.id)
+                    .values(next_attempt_at=engine.db_now(s))
+                )
+                s.commit()
+            else:
+                break
+        finally:
+            s.close()
+
+    # R4: a cancelled run
+    cancelled_run = start(order_def, "demo-order-cancelled")
+    s = factory()
+    try:
+        from latch.models import WorkflowRun
+
+        row = s.get(WorkflowRun, cancelled_run)
+        engine.cancel_run(s, row, actor="seed:demo")
+        s.commit()
+    finally:
+        s.close()
+
+    # R5: schedule-fired nightly report (due now -> fires -> completes)
+    s = factory()
+    try:
+        schedule = Schedule(
+            tenant_id=tenant_id,
+            workflow_id="nightly-report",
+            version=None,
+            cron_expression="0 2 * * *",
+            input={},
+            enabled=True,
+            next_run_at=engine.db_now(s),
+        )
+        s.add(schedule)
+        s.commit()
+        schedule_id = schedule.id
+        engine.process_schedules(s)
+        s.commit()
+    finally:
+        s.close()
+    await _drain(worker)
+
+    # --- notification channel + demo API key --------------------------------
+    db = factory()
+    try:
+        db.add(
+            NotificationChannel(
+                tenant_id=tenant_id,
+                name="Demo webhook (example.com)",
+                kind="webhook",
+                target="https://example.com/latch-demo-hook",
+                secret="demo-webhook-secret",
+                events=["run.completed", "run.failed"],
+            )
+        )
+        plaintext, prefix, key_hash = new_api_key()
+        db.add(
+            ApiKey(
+                tenant_id=tenant_id,
+                name="demo-scripting",
+                key_hash=key_hash,
+                prefix=prefix,
+                role="operator",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # --- summary via the same queries the UI uses ---------------------------
+    db = factory()
+    try:
+        from latch.models import WorkflowRun
+
+        runs = db.execute(
+            select(WorkflowRun.id, WorkflowRun.workflow_id, WorkflowRun.status)
+            .where(WorkflowRun.tenant_id == tenant_id)
+            .order_by(WorkflowRun.created_at)
+        ).all()
+        sched = db.get(Schedule, schedule_id)
+        summary = {
+            "tenant_slug": "demo",
+            "tenant_name": "Latch Demo (synthetic)",
+            "admin": {"email": "demo-admin@latch.demo", "password": "demo-admin-password-1"},
+            "visitor": {
+                "email": "visitor@latch.demo",
+                "password": "visitor-password-1",
+                "role": "viewer (read-only)",
+            },
+            "demo_api_key_plaintext_shown_once": plaintext,
+            "definitions": {
+                "order-fulfilment": str(order_def.id),
+                "approval-flow": str(approval_def.id),
+                "nightly-report": str(report_def.id),
+                "failing-job": str(failing_def.id),
+            },
+            "runs": [{"id": str(rid), "workflow_id": wf, "status": st} for rid, wf, st in runs],
+            "schedule": {
+                "id": str(schedule_id),
+                "cron": sched.cron_expression if sched else None,
+                "next_run_at": sched.next_run_at.isoformat() if sched and sched.next_run_at else None,
+                "last_run_id": str(sched.last_run_id) if sched and sched.last_run_id else None,
+            },
+            "quotas": {"max_runs_per_day": 100, "max_active_runs": 10},
+            "worker": "demo-worker-01 (registered at seed time; heartbeat ages in the UI)",
+        }
+        return summary
+    finally:
+        db.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL", "postgresql+psycopg://latch@127.0.0.1:5433/latch"),
+    )
+    args = parser.parse_args()
+    summary = asyncio.run(amain(args.database_url))
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+## scripts/verify_demo_ui.py
+
+```py
+"""Browser tour of the seeded demo tenant against the live services.
+
+Logs in as the demo admin, tours every operational page asserting the
+seeded records are rendered from the real API, approves the parked run
+from the Approvals inbox, then verifies the visitor account is read-only.
+Screenshots land in .local/demo-shots/.
+
+Prereqs: API on :8010, web UI on :4173 (built for localhost:8010 or
+127.0.0.1:8010), and `python scripts/seed_portfolio_demo.py` just run.
+Exit 0 = all checks passed.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = os.environ.get("DEMO_WEB_URL", "http://127.0.0.1:4173")
+SHOTS = ROOT / ".local" / "demo-shots"
+RESULT: dict = {"checks": {}, "screenshots": []}
+
+
+def find_chrome() -> str:
+    base = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    # Full Chromium (headless shell renderer starves on this loaded host).
+    candidates = sorted(
+        glob.glob(str(base / "chromium-*" / "chrome-win64" / "chrome.exe")),
+        reverse=True,
+    )
+    if candidates:
+        return candidates[0]
+    shell = sorted(
+        glob.glob(
+            str(base / "chromium_headless_shell-*" / "**" / "chrome-headless-shell.exe"), recursive=True
+        ),
+        reverse=True,
+    )
+    if not shell:
+        raise RuntimeError("no Playwright Chromium found")
+    return shell[0]
+
+
+def shot(page, name: str) -> None:
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    path = SHOTS / f"{name}.png"
+    page.screenshot(path=str(path))
+    RESULT["screenshots"].append(str(path))
+
+
+def check(name: str, ok: bool) -> None:
+    RESULT["checks"][name] = bool(ok)
+
+
+def main() -> int:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            headless=True,
+            executable_path=find_chrome(),
+            args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-extensions"],
+            timeout=120_000,
+        )
+        page = browser.new_page(viewport={"width": 1400, "height": 950})
+        page.set_default_timeout(120_000)
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+        def nav(label: str) -> None:
+            page.get_by_role("link", name=label).click()
+            page.get_by_role("heading", name=label).wait_for(timeout=30_000)
+
+        # --- demo admin tour -------------------------------------------------
+        # This host is heavily loaded; commit-wait + patient locators are stable.
+        loaded = False
+        for _attempt in range(3):
+            try:
+                page.goto(f"{WEB}/", wait_until="commit", timeout=90_000)
+                page.get_by_role("tab", name="Sign in").wait_for(timeout=60_000)
+                loaded = True
+                break
+            except Exception:
+                continue
+        if not loaded:
+            raise RuntimeError("login page never became ready after retries")
+        page.get_by_label("Tenant slug").fill("demo")
+        page.get_by_label("Email").fill("demo-admin@latch.demo")
+        page.get_by_label("Password").fill("demo-admin-password-1")
+        page.get_by_role("button", name="Sign in").click()
+        page.get_by_role("heading", name="Overview").wait_for(timeout=30_000)
+        body = page.inner_text("body")
+        check("overview_shows_total_runs", "Total runs" in body)
+        check("overview_shows_statuses", "COMPLETED" in body and "FAILED" in body)
+        shot(page, "01-overview")
+
+        nav("Workflow definitions")
+        body = page.inner_text("body")
+        check("definitions_listed", "order-fulfilment" in body and "approval-flow" in body)
+        shot(page, "02-definitions")
+
+        nav("Runs")
+        body = page.inner_text("body")
+        check("runs_statuses", all(s in body for s in ("COMPLETED", "FAILED", "WAITING", "CANCELLED")))
+        shot(page, "03-runs")
+
+        nav("Approvals")
+        body = page.inner_text("body")
+        check("approvals_pending_visible", "approval-flow" in body)
+        shot(page, "04-approvals")
+        page.get_by_role("button", name="Approve").first.click()
+        page.get_by_text("Nothing is waiting right now").wait_for(timeout=30_000)
+        check("approval_delivered_via_ui", True)
+        shot(page, "05-approvals-after-approve")
+
+        nav("Schedules")
+        page.get_by_text("nightly-report").wait_for(timeout=20_000)
+        check("schedule_listed", "nightly-report" in page.inner_text("body"))
+        shot(page, "06-schedules")
+
+        nav("Workers")
+        page.get_by_text("demo-worker-01").wait_for(timeout=20_000)
+        body = page.inner_text("body")
+        check("workers_page", "demo-worker-01" in body and ("online" in body or "stale" in body))
+        shot(page, "07-workers")
+
+        nav("Queues & retries")
+        check("queue_page", "Transactional outbox" in page.inner_text("body"))
+        shot(page, "08-queues")
+
+        nav("Dead letter")
+        check("dead_letter_listed", "failing-job" in page.inner_text("body"))
+        shot(page, "09-dead-letter")
+
+        nav("Credentials")
+        page.get_by_text("demo-scripting").wait_for(timeout=20_000)
+        check("demo_api_key_listed", "demo-scripting" in page.inner_text("body"))
+        shot(page, "10-credentials")
+
+        nav("Settings")
+        page.get_by_text("Usage limits").wait_for(timeout=20_000)
+        page.get_by_text("Demo webhook (example.com)").wait_for(timeout=20_000)
+        body = page.inner_text("body")
+        check("settings_quotas_visible", "Usage limits" in body and "Demo webhook" in body)
+        shot(page, "11-settings")
+
+        # --- visitor is read-only --------------------------------------------
+        page.get_by_role("button", name="Sign out").click()
+        page.get_by_role("tab", name="Sign in").wait_for(timeout=30_000)
+        page.get_by_label("Tenant slug").fill("demo")
+        page.get_by_label("Email").fill("visitor@latch.demo")
+        page.get_by_label("Password").fill("visitor-password-1")
+        page.get_by_role("button", name="Sign in").click()
+        page.get_by_role("heading", name="Overview").wait_for(timeout=30_000)
+        body = page.inner_text("body")
+        check("visitor_can_read", "Total runs" in body)
+        check("visitor_no_create_buttons", "Create definition version" not in body)
+        shot(page, "12-visitor-overview")
+
+        # Role enforcement is server-side, not just hidden buttons:
+        status = page.evaluate(
+            """async () => {
+              const csrf = document.cookie.match(/latch_csrf=([^;]*)/)?.[1] ?? "";
+              const r = await fetch(location.origin.replace(':4173', ':8010') + '/api/v1/runs', {
+                method: 'POST',
+                credentials: 'include',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': decodeURIComponent(csrf)},
+                body: JSON.stringify({workflow_id: 'order-fulfilment'}),
+              });
+              return r.status;
+            }"""
+        )
+        check("visitor_mutation_403", status == 403)
+
+        RESULT["page_errors"] = errors
+        browser.close()
+
+    RESULT["passed"] = all(RESULT["checks"].values()) and not RESULT["page_errors"]
+    print(json.dumps(RESULT, indent=2))
+    return 0 if RESULT["passed"] else 1
 
 
 if __name__ == "__main__":

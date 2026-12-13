@@ -61,3 +61,25 @@ known, documented tradeoff — not a surprise defect.
 - No multi-region/active-active story: one PostgreSQL primary, workers and
   API replicas scale horizontally within it.
 - Retention purge is delete-by-age only (no archival/tiering).
+
+## Deployment verification round (2026-12-13)
+
+Detail in `FINAL_DEPLOYMENT_REPORT.md`. Additions/changes this round:
+
+- **Windows installer execution remains unverified.** The script parses
+  cleanly (0 PowerShell parser errors) but was not executed: this shell is
+  non-elevated and `schtasks /RL HIGHEST` needs elevation. Run it elevated
+  on a Windows host to close this.
+- **Demo seed script is destructive to one slug.** `seed_portfolio_demo.py`
+  deletes tenant slug `demo` (cascade) before reseeding. That is the
+  intended reset for the synthetic portfolio tenant — never point it at a
+  database where slug `demo` holds real data.
+- **`verify_demo_ui.py` is a manual tour aid, not a CI gate.** Browser
+  automation on a heavily loaded host needs full Chromium + patient
+  timeouts; treat a timeout there as environment sensitivity first and
+  reproduce interactively before suspecting the product.
+- **Workers page lists historical registrations.** Rows are never pruned
+  automatically, so dev/test registrations accumulate; filter by last
+  heartbeat recency when judging liveness.
+- Everything else above stands: live IdP/SMTP/provider/TLS/managed-PG/Docker
+  verification still requires an operator environment.
