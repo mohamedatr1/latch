@@ -25,7 +25,7 @@ Supersedes the previous round's report. Audit trail: `FINAL_CLOSURE_AUDIT.md`. R
 | Clean deployment & backup restoration | **VERIFIED** (native) | `scripts/clean_install_test.py`: fresh venv + fresh DB + migrations + live workflow COMPLETED. Backup drill (seed→dump→restore→row counts) passes locally and in CI. |
 | Docker deployment | **BLOCKED** | No Docker in this environment; Compose/Dockerfiles were intentionally removed earlier per owner direction — native deployment is the supported path. |
 | systemd / Windows installer execution | **PARTIALLY VERIFIED** | `bash -n` in CI + PowerShell parser locally; not executed on a systemd host or a fresh Windows logon session here. |
-| Full CI | **VERIFIED** | Backend (version consistency, lint/format/mypy, migrations, 113 tests, seed+backup drill, pip-audit, bash -n) + frontend (typecheck/build, TS SDK build) green on the release commit after the repo was made public: https://github.com/mohamedatr1/latch/actions/runs/49048796081 (an earlier infra outage — runners failing at provisioning with BlobNotFound log storage — recovered; see git history). |
+| Full CI | **VERIFIED** | Backend (version consistency, lint/format/mypy, migrations, 113 tests, seed+backup drill, pip-audit, bash -n) + frontend (typecheck/build, TS SDK build) green on the release commit after the repo was made public: https://github.com/mohamedatr1/latch/actions/runs/49048796081 (an earlier infra outage — runners failing at provisioning with BlobNotFound log storage — recovered; see git history). Deployment-verification round (2026-12-13, commit `7a87699`): run 49132954680 success, frontend + backend — see `FINAL_DEPLOYMENT_REPORT.md`. |
 
 ## Commands run (final pass)
 
