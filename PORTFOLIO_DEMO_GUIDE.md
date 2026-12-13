@@ -11,6 +11,10 @@ served by the live API — no hardcoded dashboard numbers, no mock pages.
 | Admin | `demo` | `demo-admin@latch.demo` | `demo-admin-password-1` |
 | Visitor (read-only) | `demo` | `visitor@latch.demo` | `visitor-password-1` |
 
+Quick link: **http://localhost:4173/?tenant=demo** prefills the tenant slug
+so the demo login can't be mistyped (using slug `mohamed` with the demo
+email correctly returns "invalid credentials" — accounts are per-tenant).
+
 The tenant is labeled **"Latch Demo (synthetic)"** everywhere in the UI.
 The visitor account is a real `viewer` role: reads work, every mutation is
 rejected server-side with 403 (try it — hidden buttons are only half the

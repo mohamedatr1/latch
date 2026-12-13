@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout, Spinner } from "./components";
 import LoginPage from "./pages/Login";
@@ -16,8 +16,14 @@ import { CredentialsPage, HealthPage, SettingsPage } from "./pages/Admin";
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <Spinner label="Restoring your session…" />;
-  if (!me) return <Navigate to="/login" replace />;
+  if (!me) {
+    // Preserve ?tenant= deep-links (e.g. /?tenant=demo) through the redirect.
+    const tenant = new URLSearchParams(location.search).get("tenant");
+    const to = tenant ? `/login?tenant=${encodeURIComponent(tenant)}` : "/login";
+    return <Navigate to={to} replace />;
+  }
   return <>{children}</>;
 }
 

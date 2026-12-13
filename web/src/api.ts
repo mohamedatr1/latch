@@ -65,7 +65,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!resp.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: unknown } }).error;
     if (resp.status === 401 && !path.includes("/auth/") && window.location.pathname !== "/login") {
-      window.location.replace("/login");
+      // Preserve ?tenant= deep-links through the hard redirect as well.
+      const tenant = new URLSearchParams(window.location.search).get("tenant");
+      window.location.replace(tenant ? `/login?tenant=${encodeURIComponent(tenant)}` : "/login");
     }
     throw new ApiError(resp.status, err?.code ?? "HTTP_ERROR", err?.message ?? resp.statusText, err?.details ?? null);
   }

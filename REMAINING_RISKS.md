@@ -67,9 +67,17 @@ known, documented tradeoff — not a surprise defect.
 Detail in `FINAL_DEPLOYMENT_REPORT.md`. Additions/changes this round:
 
 - **Windows installer execution remains unverified.** The script parses
-  cleanly (0 PowerShell parser errors) but was not executed: this shell is
-  non-elevated and `schtasks /RL HIGHEST` needs elevation. Run it elevated
-  on a Windows host to close this.
+  cleanly (0 PowerShell parser errors); execution was attempted from this
+  non-elevated shell and `schtasks /Create` returned "Access is denied"
+  (ONLOGON variant too). Run it elevated on a Windows host to close this.
+- **Executed locally this round (not production environments):** TLS was
+  terminated with a local CA and the full HTTPS login flow verified;
+  password reset ran over real SMTP against a local capture server; OIDC
+  ran against a real self-hosted HTTP provider (PKCE/JWKS/auto-provision);
+  a fresh SCRAM password-auth PostgreSQL cluster migrated/seeded/booted
+  cleanly; systemd `ExecStart`+`EnvironmentFile` commands were executed
+  directly. Public PKI, cloud-managed PG, hosted IdP/mailbox, systemd
+  supervision, and live provider verification remain operator steps.
 - **Demo seed script is destructive to one slug.** `seed_portfolio_demo.py`
   deletes tenant slug `demo` (cascade) before reseeding. That is the
   intended reset for the synthetic portfolio tenant — never point it at a

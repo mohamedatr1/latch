@@ -1,6 +1,6 @@
 # Latch — complete project snapshot
 
-Generated: 2026-12-13 16:19 UTC by `scripts/generate_all_project.py`.
+Generated: 2026-12-13 17:10 UTC by `scripts/generate_all_project.py`.
 
 Excludes caches and temporary/build artifacts: `.git`, `.venv`, `.local`,
 `node_modules`, `dist`, `build`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
@@ -2142,6 +2142,18 @@ items are never reported as passed.
   payment/carrier providers, Docker) is **BLOCKED or PARTIALLY VERIFIED**
   below with exact unblock steps. Nothing is fabricated.
 
+**Same-day execution addendum (user-requested follow-up).** A reported
+"invalid credentials" demo login was diagnosed live: the demo admin belongs
+to tenant `demo`, so slug `mohamed` correctly returns 401 (owner account on
+`mohamed` verified working). Fixed in the web UI: `?tenant=` deep-link
+prefills the login slug, preserved through both the router auth redirect
+and the API client's hard 401 redirect (`web/src/pages/Login.tsx`,
+`App.tsx`, `api.ts`) — browser-verified over HTTP and HTTPS:
+`http://localhost:4173/?tenant=demo`. The matrix rows below were then
+upgraded by actually executing each item as far as this machine allows
+(Windows task creation attempted and denied by OS policy; no Docker binary
+and no WSL/systemd host exist here; live provider keys remain absent).
+
 ## Deployment verification matrix
 
 | Item | Status | Evidence / unblock step |
@@ -2149,12 +2161,12 @@ items are never reported as passed.
 | Native local stack (PG + API + worker + web) | VERIFIED | Live this round: `/health/live` → `{"status":"ok","version":"1.5.0"}`, `/health/ready` → `{"status":"ok","database":"ok"}`; worker registered and draining |
 | PostgreSQL recovery after crash | VERIFIED (closure round) | Cluster crashed into recovery between sessions this round and came back with all tenants/data intact (observed 2026-12-13) |
 | Backup / restore drill | VERIFIED (closure round) | `scripts/backup_restore_test.py` passed locally and in CI on this code lineage; not re-run this round (host under heavy load from other projects) |
-| Native Linux + systemd units | PARTIALLY VERIFIED | Units exist in `deploy/systemd/` and are syntax-checked in CI (`bash -n`); no Linux host here to execute them |
-| Windows service installer | PARTIALLY VERIFIED | `deploy/windows/install-service.ps1` parses with 0 PowerShell errors this round; execution BLOCKED (shell is non-elevated; `schtasks /RL HIGHEST` requires elevation, and ports 8000/8010 are occupied by running dev services) |
-| TLS / reverse proxy | BLOCKED | No domain or certificate in this environment. By design the app serves HTTP and never trusts `X-Forwarded-*`; terminate TLS at your proxy (see `OPERATIONS.md`) |
-| Managed PostgreSQL | BLOCKED | Only the local PG 16.2 cluster (127.0.0.1:5433) is available; connection handling is URL-driven and exercised against it |
-| External OIDC identity provider | BLOCKED | No IdP credentials here; PKCE S256 + nonce + JWKS RS256 verification is suite-verified against a protocol-faithful local IdP with signed tokens and key rotation |
-| Real SMTP password reset | BLOCKED | No mailbox here; reset flow (single-use hashed token, 30-min expiry, URL scrub) is suite-verified with captured mail |
+| Native Linux + systemd units | PARTIALLY VERIFIED | ExecStart + EnvironmentFile semantics executed locally (latch-server health PASS on :8015, latch-worker registered with fresh heartbeat); systemd supervision/sandboxing NOT verified — no systemd or WSL host exists here |
+| Windows service installer | PARTIALLY VERIFIED | Script parses with 0 PowerShell errors; execution attempted — `schtasks /Create` returned "Access is denied" from this non-elevated shell (ONLOGON variant also denied), so no tasks were created. Run elevated to complete |
+| TLS / reverse proxy | PARTIALLY VERIFIED | TLS 1.3 termination executed locally with a local CA (Python `cryptography`): proxy :8443→web, :8010→API; CA-validated checks + full browser login over HTTPS PASS. Public PKI/domain remains an operator step. App still never trusts `X-Forwarded-*` |
+| Managed PostgreSQL | PARTIALLY VERIFIED | Fresh independent SCRAM-SHA-256 password-authenticated cluster executed end-to-end (initdb → alembic → seed → API boot → login 200 / wrong-password 401), then torn down. A cloud-managed service itself is unavailable here |
+| External OIDC identity provider | PARTIALLY VERIFIED | Real self-hosted HTTP OIDC provider executed E2E: discovery, PKCE S256, JWKS RS256 ID token verified by Latch (iss/aud/nonce/exp), auto-provisioned user, session cookie, replay 401. A hosted IdP (account/credentials) remains an operator step |
+| Real SMTP password reset | PARTIALLY VERIFIED | Real SMTP protocol E2E against a local capture server: reset email delivered via smtplib, token confirmed, old password 401, new password 200, replay 401. A public mailbox/SMTP service remains an operator step |
 | Live Stripe / warehouse / carrier | BLOCKED | No provider keys here; clients in `examples/integrations.py` are env-gated with stub fallback, and the e-commerce example runs end-to-end on stubs |
 | Docker deployment | BLOCKED (by design) | No Docker in this environment; native installation is the supported path (see `REMAINING_RISKS.md`) |
 | Clean install from scratch | VERIFIED (closure round) | `scripts/clean_install_test.py`: fresh venv + DB + workflow passed locally and in CI |
@@ -2679,6 +2691,10 @@ served by the live API — no hardcoded dashboard numbers, no mock pages.
 | Admin | `demo` | `demo-admin@latch.demo` | `demo-admin-password-1` |
 | Visitor (read-only) | `demo` | `visitor@latch.demo` | `visitor-password-1` |
 
+Quick link: **http://localhost:4173/?tenant=demo** prefills the tenant slug
+so the demo login can't be mistyped (using slug `mohamed` with the demo
+email correctly returns "invalid credentials" — accounts are per-tenant).
+
 The tenant is labeled **"Latch Demo (synthetic)"** everywhere in the UI.
 The visitor account is a real `viewer` role: reads work, every mutation is
 rejected server-side with 403 (try it — hidden buttons are only half the
@@ -3045,9 +3061,17 @@ known, documented tradeoff — not a surprise defect.
 Detail in `FINAL_DEPLOYMENT_REPORT.md`. Additions/changes this round:
 
 - **Windows installer execution remains unverified.** The script parses
-  cleanly (0 PowerShell parser errors) but was not executed: this shell is
-  non-elevated and `schtasks /RL HIGHEST` needs elevation. Run it elevated
-  on a Windows host to close this.
+  cleanly (0 PowerShell parser errors); execution was attempted from this
+  non-elevated shell and `schtasks /Create` returned "Access is denied"
+  (ONLOGON variant too). Run it elevated on a Windows host to close this.
+- **Executed locally this round (not production environments):** TLS was
+  terminated with a local CA and the full HTTPS login flow verified;
+  password reset ran over real SMTP against a local capture server; OIDC
+  ran against a real self-hosted HTTP provider (PKCE/JWKS/auto-provision);
+  a fresh SCRAM password-auth PostgreSQL cluster migrated/seeded/booted
+  cleanly; systemd `ExecStart`+`EnvironmentFile` commands were executed
+  directly. Public PKI, cloud-managed PG, hosted IdP/mailbox, systemd
+  supervision, and live provider verification remain operator steps.
 - **Demo seed script is destructive to one slug.** `seed_portfolio_demo.py`
   deletes tenant slug `demo` (cascade) before reseeding. That is the
   intended reset for the synthetic portfolio tenant — never point it at a
@@ -16213,7 +16237,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!resp.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: unknown } }).error;
     if (resp.status === 401 && !path.includes("/auth/") && window.location.pathname !== "/login") {
-      window.location.replace("/login");
+      // Preserve ?tenant= deep-links through the hard redirect as well.
+      const tenant = new URLSearchParams(window.location.search).get("tenant");
+      window.location.replace(tenant ? `/login?tenant=${encodeURIComponent(tenant)}` : "/login");
     }
     throw new ApiError(resp.status, err?.code ?? "HTTP_ERROR", err?.message ?? resp.statusText, err?.details ?? null);
   }
@@ -16357,7 +16383,7 @@ export const api = {
 
 ```tsx
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout, Spinner } from "./components";
 import LoginPage from "./pages/Login";
@@ -16374,8 +16400,14 @@ import { CredentialsPage, HealthPage, SettingsPage } from "./pages/Admin";
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <Spinner label="Restoring your session…" />;
-  if (!me) return <Navigate to="/login" replace />;
+  if (!me) {
+    // Preserve ?tenant= deep-links (e.g. /?tenant=demo) through the redirect.
+    const tenant = new URLSearchParams(location.search).get("tenant");
+    const to = tenant ? `/login?tenant=${encodeURIComponent(tenant)}` : "/login";
+    return <Navigate to={to} replace />;
+  }
   return <>{children}</>;
 }
 
@@ -18532,7 +18564,10 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [oidcEnabled, setOidcEnabled] = useState(false);
 
-  const [tenantSlug, setTenantSlug] = useState("");
+  // Deep-link support: /?tenant=demo prefills the slug (e.g. portfolio demo bookmark).
+  const [tenantSlug, setTenantSlug] = useState(
+    () => new URLSearchParams(window.location.search).get("tenant") ?? "",
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [tenantName, setTenantName] = useState("");

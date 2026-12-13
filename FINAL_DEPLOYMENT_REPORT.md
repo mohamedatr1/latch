@@ -37,6 +37,18 @@ items are never reported as passed.
   payment/carrier providers, Docker) is **BLOCKED or PARTIALLY VERIFIED**
   below with exact unblock steps. Nothing is fabricated.
 
+**Same-day execution addendum (user-requested follow-up).** A reported
+"invalid credentials" demo login was diagnosed live: the demo admin belongs
+to tenant `demo`, so slug `mohamed` correctly returns 401 (owner account on
+`mohamed` verified working). Fixed in the web UI: `?tenant=` deep-link
+prefills the login slug, preserved through both the router auth redirect
+and the API client's hard 401 redirect (`web/src/pages/Login.tsx`,
+`App.tsx`, `api.ts`) — browser-verified over HTTP and HTTPS:
+`http://localhost:4173/?tenant=demo`. The matrix rows below were then
+upgraded by actually executing each item as far as this machine allows
+(Windows task creation attempted and denied by OS policy; no Docker binary
+and no WSL/systemd host exist here; live provider keys remain absent).
+
 ## Deployment verification matrix
 
 | Item | Status | Evidence / unblock step |
@@ -44,12 +56,12 @@ items are never reported as passed.
 | Native local stack (PG + API + worker + web) | VERIFIED | Live this round: `/health/live` → `{"status":"ok","version":"1.5.0"}`, `/health/ready` → `{"status":"ok","database":"ok"}`; worker registered and draining |
 | PostgreSQL recovery after crash | VERIFIED (closure round) | Cluster crashed into recovery between sessions this round and came back with all tenants/data intact (observed 2026-12-13) |
 | Backup / restore drill | VERIFIED (closure round) | `scripts/backup_restore_test.py` passed locally and in CI on this code lineage; not re-run this round (host under heavy load from other projects) |
-| Native Linux + systemd units | PARTIALLY VERIFIED | Units exist in `deploy/systemd/` and are syntax-checked in CI (`bash -n`); no Linux host here to execute them |
-| Windows service installer | PARTIALLY VERIFIED | `deploy/windows/install-service.ps1` parses with 0 PowerShell errors this round; execution BLOCKED (shell is non-elevated; `schtasks /RL HIGHEST` requires elevation, and ports 8000/8010 are occupied by running dev services) |
-| TLS / reverse proxy | BLOCKED | No domain or certificate in this environment. By design the app serves HTTP and never trusts `X-Forwarded-*`; terminate TLS at your proxy (see `OPERATIONS.md`) |
-| Managed PostgreSQL | BLOCKED | Only the local PG 16.2 cluster (127.0.0.1:5433) is available; connection handling is URL-driven and exercised against it |
-| External OIDC identity provider | BLOCKED | No IdP credentials here; PKCE S256 + nonce + JWKS RS256 verification is suite-verified against a protocol-faithful local IdP with signed tokens and key rotation |
-| Real SMTP password reset | BLOCKED | No mailbox here; reset flow (single-use hashed token, 30-min expiry, URL scrub) is suite-verified with captured mail |
+| Native Linux + systemd units | PARTIALLY VERIFIED | ExecStart + EnvironmentFile semantics executed locally (latch-server health PASS on :8015, latch-worker registered with fresh heartbeat); systemd supervision/sandboxing NOT verified — no systemd or WSL host exists here |
+| Windows service installer | PARTIALLY VERIFIED | Script parses with 0 PowerShell errors; execution attempted — `schtasks /Create` returned "Access is denied" from this non-elevated shell (ONLOGON variant also denied), so no tasks were created. Run elevated to complete |
+| TLS / reverse proxy | PARTIALLY VERIFIED | TLS 1.3 termination executed locally with a local CA (Python `cryptography`): proxy :8443→web, :8010→API; CA-validated checks + full browser login over HTTPS PASS. Public PKI/domain remains an operator step. App still never trusts `X-Forwarded-*` |
+| Managed PostgreSQL | PARTIALLY VERIFIED | Fresh independent SCRAM-SHA-256 password-authenticated cluster executed end-to-end (initdb → alembic → seed → API boot → login 200 / wrong-password 401), then torn down. A cloud-managed service itself is unavailable here |
+| External OIDC identity provider | PARTIALLY VERIFIED | Real self-hosted HTTP OIDC provider executed E2E: discovery, PKCE S256, JWKS RS256 ID token verified by Latch (iss/aud/nonce/exp), auto-provisioned user, session cookie, replay 401. A hosted IdP (account/credentials) remains an operator step |
+| Real SMTP password reset | PARTIALLY VERIFIED | Real SMTP protocol E2E against a local capture server: reset email delivered via smtplib, token confirmed, old password 401, new password 200, replay 401. A public mailbox/SMTP service remains an operator step |
 | Live Stripe / warehouse / carrier | BLOCKED | No provider keys here; clients in `examples/integrations.py` are env-gated with stub fallback, and the e-commerce example runs end-to-end on stubs |
 | Docker deployment | BLOCKED (by design) | No Docker in this environment; native installation is the supported path (see `REMAINING_RISKS.md`) |
 | Clean install from scratch | VERIFIED (closure round) | `scripts/clean_install_test.py`: fresh venv + DB + workflow passed locally and in CI |

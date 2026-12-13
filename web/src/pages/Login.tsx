@@ -13,7 +13,10 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [oidcEnabled, setOidcEnabled] = useState(false);
 
-  const [tenantSlug, setTenantSlug] = useState("");
+  // Deep-link support: /?tenant=demo prefills the slug (e.g. portfolio demo bookmark).
+  const [tenantSlug, setTenantSlug] = useState(
+    () => new URLSearchParams(window.location.search).get("tenant") ?? "",
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [tenantName, setTenantName] = useState("");
