@@ -232,6 +232,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+      - name: Version consistency
+        run: python scripts/check_versions.py
       - name: Lint
         run: ruff check src tests examples scripts
       - name: Format check
