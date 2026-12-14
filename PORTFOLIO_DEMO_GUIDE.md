@@ -88,8 +88,16 @@ $env:DATABASE_URL='postgresql+psycopg://latch@127.0.0.1:5433/latch'  # any PG 16
 .\.venv\Scripts\python.exe scripts\seed_portfolio_demo.py
 .\.venv\Scripts\python.exe -m uvicorn latch.main:app --host 127.0.0.1 --port 8010
 .\.venv\Scripts\python.exe examples\sample_worker.py
+$env:VITE_API_URL='http://localhost:8010'   # REQUIRED on this machine (API is not on 8000)
 npm --prefix web run build; npm --prefix web run preview   # http://localhost:4173
 ```
+
+> ⚠️ The web build embeds the API origin at build time. Building without
+> `VITE_API_URL` bakes in the `http://localhost:8000` fallback and the UI
+> will report "Cannot reach the Latch API". This machine keeps it durable
+> via `web/.env` (gitignored, local only) containing
+> `VITE_API_URL=http://localhost:8010` — recreate that file after a fresh
+> clone, or set the env var before every build.
 
 Browser auth is an HttpOnly session cookie + double-submit CSRF; machine
 clients use `POST /api/v1/auth/token` or API keys. The two contracts never
